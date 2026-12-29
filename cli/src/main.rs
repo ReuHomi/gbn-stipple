@@ -1,46 +1,106 @@
 #![forbid(unsafe_code)]
+mod photo;
 mod png_io;
+mod project;
 mod report;
-use clap::{Parser, ValueEnum};
-use gbn_stipple::{Boundary, Density, Settings, optimize};
+mod sample;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use gbn_stipple::{Boundary, Distribution};
+use num_traits::Float;
+use project::Project;
+use serde::{Deserialize, Serialize};
 use std::{
-    error::Error,
     fs::{self, File},
     io::{BufWriter, Write},
-    path::PathBuf,
-    time::Instant,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+static CANCEL: AtomicBool = AtomicBool::new(false);
+fn check_cancel() -> Result<()> {
+    if CANCEL.load(Ordering::Relaxed) {
+        Err("Cancelled".into())
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
 enum Precision {
     F32,
     F64,
 }
-#[derive(Debug, Clone, Copy, ValueEnum)]
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
 enum Edge {
-    Clamp,
     Reflect,
+    Clamp,
+}
+impl From<Edge> for Boundary {
+    fn from(value: Edge) -> Self {
+        match value {
+            Edge::Reflect => Self::Reflect,
+            Edge::Clamp => Self::Clamp,
+        }
+    }
 }
 
-/// Convert a grayscale PNG into equally sized black dots.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum Tone {
+    Fixed,
+    Match,
+}
+
+/// Convert a JPEG or PNG to black dots, or reuse a saved point set.
 #[derive(Parser)]
-#[command(version)]
-struct Args {
-    input: PathBuf,
+#[command(
+    version,
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Action>,
+    #[command(flatten)]
+    direct: Direct,
+}
+
+#[derive(Args)]
+struct Direct {
+    /// Input image for the single-command workflow.
+    input: Option<PathBuf>,
     #[arg(short, long, default_value = "stipple.svg")]
     output: PathBuf,
+    /// Also save a reusable .gbn.json file.
+    #[arg(long)]
+    project: Option<PathBuf>,
     #[arg(long, default_value = "diagnostics.json")]
     report: PathBuf,
     #[arg(long)]
     preview: Option<PathBuf>,
     #[arg(long)]
     reconstruct: Option<PathBuf>,
-    #[arg(short = 'n', long, default_value_t = 10000)]
-    points: usize,
-    #[arg(short = 'i', long, default_value_t = 100)]
-    iterations: usize,
-    /// Width in units of nominal sample spacing.
-    #[arg(long, default_value_t = 0.7)]
+    /// Skip the legacy report's direct Fourier analysis.
+    #[arg(long)]
+    no_spectrum: bool,
+    #[command(flatten)]
+    options: Sampling,
+}
+
+#[derive(Args)]
+struct Sampling {
+    /// Dot count (default 10000, draft 2500).
+    #[arg(short = 'n', long)]
+    points: Option<usize>,
+    /// Serial passes (default 100, draft 12).
+    #[arg(short = 'i', long)]
+    iterations: Option<usize>,
+    #[arg(long, default_value_t = 0.70)]
     sigma: f64,
     #[arg(long, value_enum, default_value = "f64")]
     precision: Precision,
@@ -48,26 +108,98 @@ struct Args {
     boundary: Edge,
     #[arg(long, default_value_t = 42)]
     seed: u64,
-    /// Circle radius in input pixels. Defaults to 0.28 nominal spacings.
+    /// Match mean gray by fitting radius, or fit point count if radius is supplied.
+    #[arg(long, value_enum, default_value = "fixed")]
+    tone: Tone,
+    /// Radius in working pixels.
     #[arg(long)]
     radius: Option<f64>,
-    /// Integer preview magnification.
+    /// Preview magnification.
     #[arg(long, default_value_t = 4)]
     scale: usize,
+    /// Gray background for transparent inputs, 0 black to 255 white.
+    #[arg(long, default_value_t = 255)]
+    background: u8,
+    /// Longest working side in pixels. Set 0 for native resolution.
+    #[arg(long)]
+    max_side: Option<u32>,
+    /// Use the quick proof defaults.
+    #[arg(long, alias = "fast")]
+    draft: bool,
+    /// Report progress to stderr even when redirected.
+    #[arg(long)]
+    progress: bool,
 }
 
-fn run(a: Args) -> Result<(), Box<dyn Error>> {
-    let paths = [
-        Some(&a.input),
-        Some(&a.output),
-        Some(&a.report),
-        a.preview.as_ref(),
-        a.reconstruct.as_ref(),
-    ];
+#[derive(Subcommand)]
+enum Action {
+    /// Create a portable point file from a JPEG or PNG.
+    Sample {
+        input: PathBuf,
+        #[arg(short, long, alias = "out")]
+        output: PathBuf,
+        #[arg(long)]
+        preview: Option<PathBuf>,
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Include the radial spectrum and print its low-frequency power.
+        #[arg(long)]
+        spectrum: bool,
+        #[command(flatten)]
+        options: Sampling,
+    },
+    /// Quickly proof an image with a reduced working size and fewer passes.
+    Preview {
+        input: PathBuf,
+        #[arg(short, long, alias = "out", default_value = "preview.png")]
+        output: PathBuf,
+        #[command(flatten)]
+        options: Sampling,
+    },
+    /// Draw an existing point set as SVG or PNG.
+    Render {
+        #[command(flatten)]
+        paths: Paths,
+        #[arg(long, conflicts_with = "tone")]
+        radius: Option<f64>,
+        #[arg(long, value_enum)]
+        tone: Option<Tone>,
+        #[arg(long, conflicts_with = "scale")]
+        width_px: Option<usize>,
+        #[arg(long)]
+        scale: Option<usize>,
+    },
+    /// Recover grayscale from a point file at its working resolution.
+    Reconstruct {
+        #[command(flatten)]
+        paths: Paths,
+        #[arg(long, value_enum)]
+        tone: Option<Tone>,
+    },
+    /// Inspect a point file, optionally computing its radial power spectrum.
+    Analyze {
+        #[command(flatten)]
+        paths: Paths,
+        #[arg(long)]
+        spectrum: bool,
+    },
+}
+
+#[derive(Args)]
+struct Paths {
+    input: PathBuf,
+    #[arg(short, long, alias = "out")]
+    output: PathBuf,
+}
+
+fn distinct(paths: &[&Path]) -> Result<()> {
     let mut unique = std::collections::HashSet::new();
-    for path in paths.into_iter().flatten() {
+    for path in paths {
         let absolute = std::path::absolute(path)?;
         let resolved = if absolute.try_exists()? {
+            if !absolute.is_file() {
+                return Err(format!("Expected a file at {}", path.display()).into());
+            }
             absolute.canonicalize()?
         } else {
             let name = absolute.file_name().ok_or("Expected a file path")?;
@@ -81,63 +213,203 @@ fn run(a: Args) -> Result<(), Box<dyn Error>> {
             return Err("Use distinct input and output paths".into());
         }
     }
-    let (w, h, gray) = png_io::read(&a.input)?;
-    let map = Density::new(w, h, &gray)?;
-    let settings = Settings {
-        points: a.points,
-        iterations: a.iterations,
-        seed: a.seed,
-        sigma: a.sigma,
-        boundary: match a.boundary {
-            Edge::Reflect => Boundary::Reflect,
-            Edge::Clamp => Boundary::Clamp,
-        },
-    };
-    let radius = a
-        .radius
-        .unwrap_or_else(|| 0.28 * ((w * h) as f64 / a.points as f64).sqrt());
-    if !radius.is_finite() || radius <= 0. {
-        return Err("Radius must be positive and finite".into());
-    }
-    match a.precision {
-        Precision::F32 => process::<f32>(&map, settings, &a, radius),
-        Precision::F64 => process::<f64>(&map, settings, &a, radius),
-    }
-}
-
-fn process<T: num_traits::Float>(
-    map: &Density,
-    settings: Settings,
-    a: &Args,
-    radius: f64,
-) -> Result<(), Box<dyn Error>> {
-    let start = Instant::now();
-    let d = optimize::<T>(map, settings)?;
-    let elapsed = start.elapsed().as_secs_f64();
-    let mut svg = BufWriter::new(File::create(&a.output)?);
-    d.svg(&mut svg, radius)?;
-    svg.flush()?;
-    if let Some(path) = &a.preview {
-        let gray = d.preview(a.scale, radius)?;
-        png_io::write(path, d.width() * a.scale, d.height() * a.scale, &gray)?;
-    }
-    if let Some(path) = &a.reconstruct {
-        png_io::write(path, d.width(), d.height(), &d.reconstruct())?;
-    }
-    let mut report = report::diagnostics(&d, settings, elapsed);
-    report["radius"] = radius.into();
-    fs::write(&a.report, serde_json::to_string_pretty(&report)?)?;
-    println!(
-        "{} points in {:.3} s, {} rebuilds, {:.2} neighbors per point",
-        a.points, elapsed, d.rebuilds, d.average_neighbors
-    );
     Ok(())
 }
 
+fn mean_gray(gray: &[u8]) -> f64 {
+    gray.iter().map(|&x| x as u64).sum::<u64>() as f64 / gray.len() as f64
+}
+
+fn svg<T: Float>(d: &Distribution<T>, path: &Path, radius: f64) -> Result<()> {
+    let mut out = BufWriter::new(File::create(path)?);
+    d.svg(&mut out, radius)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn raster<T: Float>(d: &Distribution<T>, path: &Path, radius: f64, width: usize) -> Result<f64> {
+    let gray = d.preview_width(width, radius)?;
+    png_io::write(path, width, d.raster_height(width)?, &gray)?;
+    Ok(mean_gray(&gray))
+}
+
+fn recover<T: Float>(d: &Distribution<T>, path: &Path, tone: Tone, mean: f64) -> Result<f64> {
+    let gray = match tone {
+        Tone::Fixed => d.reconstruct(),
+        Tone::Match => d.reconstruct_matched(mean)?,
+    };
+    png_io::write(path, d.width(), d.height(), &gray)?;
+    Ok(mean_gray(&gray))
+}
+
+fn warn_tone(target: f64, actual: f64) {
+    if (target - actual).abs() > 8. {
+        eprintln!(
+            "Warning: target gray {target:.2}, achieved {actual:.2}. Check clipping, dot overlap and raster resolution."
+        );
+    }
+}
+
+fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
+    let d = p.distribution::<T>()?;
+    match action {
+        Action::Render {
+            paths,
+            radius,
+            tone,
+            width_px,
+            scale,
+        } => {
+            let r = match tone {
+                Some(Tone::Match) => {
+                    let (r, gray) = d.match_radius(p.mean_gray)?;
+                    warn_tone(p.mean_gray, gray);
+                    r
+                }
+                Some(Tone::Fixed) => {
+                    0.28 * ((p.width * p.height) as f64 / p.points.len() as f64).sqrt()
+                }
+                None => radius.unwrap_or(p.radius),
+            };
+            match paths
+                .output
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "svg" if width_px.is_none() && scale.is_none() => svg(&d, &paths.output, r)?,
+                "png" => {
+                    let width = match width_px {
+                        Some(w) => *w,
+                        None => p
+                            .width
+                            .checked_mul(scale.unwrap_or(p.scale))
+                            .ok_or("Preview too large")?,
+                    };
+                    let gray = raster(&d, &paths.output, r, width)?;
+                    println!("Mean gray {gray:.2}");
+                    if tone.unwrap_or(p.tone) == Tone::Match && radius.is_none() {
+                        warn_tone(p.mean_gray, gray);
+                    }
+                }
+                _ => {
+                    return Err("Use .svg or .png output. Width and scale only apply to PNG".into());
+                }
+            }
+            println!("{} points, radius {r:.6} px", p.points.len());
+        }
+        Action::Reconstruct { paths, tone } => {
+            let mode = tone.unwrap_or(p.tone);
+            let actual = recover(&d, &paths.output, mode, p.mean_gray)?;
+            if mode == Tone::Match {
+                warn_tone(p.mean_gray, actual);
+            }
+        }
+        Action::Analyze { paths, spectrum } => {
+            let mut data = serde_json::json!({"width":p.width,"height":p.height,"points":p.points.len(),"precision":p.precision,
+                "sigma":p.sigma,"seed":p.seed,"radius":p.radius,"target_gray":p.mean_gray,"estimated_gray":d.estimate_gray(p.radius)?});
+            if *spectrum {
+                data["spectrum"] = report::spectral(&d);
+            }
+            check_cancel()?;
+            fs::write(&paths.output, serde_json::to_vec_pretty(&data)?)?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn run(cli: Cli) -> Result<()> {
+    use sample::Outputs;
+    match cli.command {
+        None => {
+            let a = cli.direct;
+            let input = a
+                .input
+                .as_deref()
+                .ok_or("Supply a JPEG or PNG, or see --help")?;
+            sample::run(
+                input,
+                a.options,
+                Outputs {
+                    svg: Some(a.output),
+                    project: a.project,
+                    preview: a.preview,
+                    reconstruct: a.reconstruct,
+                    report: Some(a.report),
+                    spectrum: !a.no_spectrum,
+                },
+            )
+        }
+        Some(Action::Sample {
+            input,
+            output,
+            preview,
+            report,
+            spectrum,
+            options,
+        }) => sample::run(
+            &input,
+            options,
+            Outputs {
+                project: Some(output),
+                preview,
+                report,
+                spectrum,
+                ..Default::default()
+            },
+        ),
+        Some(Action::Preview {
+            input,
+            output,
+            mut options,
+        }) => {
+            options.draft = true;
+            sample::run(
+                &input,
+                options,
+                Outputs {
+                    preview: Some(output),
+                    ..Default::default()
+                },
+            )
+        }
+        Some(action) => {
+            let paths = match &action {
+                Action::Analyze { paths, .. }
+                | Action::Render { paths, .. }
+                | Action::Reconstruct { paths, .. } => paths,
+                _ => unreachable!(),
+            };
+            distinct(&[&paths.input, &paths.output])?;
+            let p = Project::load(&paths.input)?;
+            match p.precision {
+                Precision::F32 => reuse::<f32>(&p, &action),
+                Precision::F64 => reuse::<f64>(&p, &action),
+            }
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
-    if let Err(err) = run(Args::parse()) {
-        eprintln!("Error: {err}");
+    let cli = Cli::parse();
+    if let Err(err) = ctrlc::set_handler(|| {
+        if CANCEL.swap(true, Ordering::Relaxed) {
+            std::process::exit(130);
+        }
+    }) {
+        eprintln!("Cannot install interrupt handler: {err}");
         return std::process::ExitCode::FAILURE;
+    }
+    if let Err(err) = run(cli) {
+        eprintln!("Error: {err}");
+        return if CANCEL.load(Ordering::Relaxed) {
+            130.into()
+        } else {
+            std::process::ExitCode::FAILURE
+        };
     }
     std::process::ExitCode::SUCCESS
 }

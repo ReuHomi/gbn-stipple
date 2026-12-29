@@ -7,7 +7,7 @@ mod render;
 mod spectrum;
 
 use num_traits::Float;
-pub use optimize::{Distribution, optimize};
+pub use optimize::{Distribution, optimize, optimize_with_progress};
 pub use spectrum::{Spectrum, spectrum};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -15,9 +15,56 @@ target/release/gbn-stipple-cli assets/knot-input.png \
   --reconstruct out/tone.png --report out/run.json
 ```
 
-The input must be a single-channel grayscale PNG without alpha. The decoder converts other grayscale bit depths to 8 bits. The program treats the stored values as linear. A white pixel has zero mass. A fully white image cannot place samples. The decoded input limit is 64 MiB. Large images can require substantially more working memory.
+The original command above still writes SVG and a diagnostics report. Add `--project out/knot.gbn.json` to keep the coordinates, or `--no-spectrum` to skip the direct Fourier transform. The SVG contains one circle per point. The preview uses the same radius. Reconstruction estimates gray from local point spacing.
 
-The SVG contains one circle per point. Open it in a browser or a vector editor to inspect the distribution. The preview uses the same disk radius and an opaque white background. The reconstruction estimates grayscale from the point coordinates independently of that radius.
+## Open a photo
+
+Supply a JPEG or PNG. The decoder reads orientation metadata before resizing. RGB is treated as sRGB, converted to linear light and weighted by 0.2126, 0.7152 and 0.0722. Alpha is composited on a gray background in linear light. The resulting luminance is encoded back to an 8-bit sRGB gray value. Embedded ICC profiles are not applied. Single-channel PNGs keep their gray codes, with the high byte used for 16-bit input. A fully white image has zero mass and returns an error.
+
+The input limit is 64 megapixels. The decoder also has a 512 MiB allocation budget. Prepare a smaller image if the input exceeds the limits. Choose the working grid before optimizing. All lengths in a project refer to this grid.
+
+| Workflow | Longest working side | Points | Passes | Spectrum |
+|---|---:|---:|---:|---|
+| Direct image command | Native | 10,000 | 100 | On by default |
+| `sample` | Up to 640 px | 10,000 | 100 | Opt in |
+| `preview` | Up to 320 px | 2,500 | 12 | Off |
+
+Override these defaults with `--max-side`, `--points` and `--iterations`. Use `--max-side 0` for full resolution. The `--draft` switch selects preview size and iteration defaults on the other workflows. A draft has its own coordinates. Save a point file to keep a specific drawing. The optimizer reports progress to a terminal. Use `--progress` to capture it from stderr. Ctrl+C requests cancellation during optimization. A second interrupt exits immediately.
+
+## Reuse a drawing
+
+Run from the repository root after the first build. The alias `--out` also works for subcommands.
+
+```sh
+mkdir -p out
+tool=target/release/gbn-stipple-cli
+$tool preview assets/dusk-input.png --tone match -o out/draft.png
+$tool sample assets/dusk-input.png -n 4200 -i 20 --tone match -o out/dusk.gbn.json --preview out/dots.png --report out/sample.json
+$tool render out/dusk.gbn.json -o out/dots.svg
+$tool render out/dusk.gbn.json --width-px 1920 -o out/wide.png
+$tool render out/dusk.gbn.json --tone fixed -o out/fixed.png
+$tool reconstruct out/dusk.gbn.json -o out/recovered.png
+$tool analyze out/dusk.gbn.json --spectrum -o out/analysis.json
+```
+
+The version 1 JSON format stores ordered coordinate pairs using working pixels from the top left, the working and oriented original dimensions, precision, algorithm version, seed, sigma, boundary, iteration count, background, source mean, tone mode, radius and preview scale. Coordinates and the mean can reveal the image. No source path, original pixels or EXIF data are stored. Keep a copy of the original if you plan to re-optimize. A saved drawing supports rendering, reconstruction and analysis. Continuing an interrupted optimization would also require the density map and solver state.
+
+`render` chooses SVG or PNG by extension. PNG accepts either `--scale` or `--width-px`. The height follows the aspect ratio. The saved radius is the default. Pass an explicit radius to change ink coverage without moving any points. `reconstruct` outputs an 8-bit grayscale PNG at working resolution.
+
+## Tone controls
+
+- **Fixed** uses the requested count and a common radius. The default is 0.28 nominal spacings. Fixed reconstruction normalizes the kernel peak to black.
+- **Match with a fixed count** uses `--tone match --points 4200`. The program estimates a radius from the desired black area and refines it using rendered coverage. The result keeps all point positions.
+- **Match with a fixed radius** uses `--tone match --radius 1.5` when sampling. Omit `--points`. The solver estimates a count, then tries up to four complete placements and keeps the closest mean. Automatic counts are limited to 200,000. A fixed radius and a fixed count leave no free variable to fit.
+- **Matched reconstruction** uses a separate gain search against the saved source mean. Use `reconstruct --tone fixed` to inspect the relative shading alone.
+
+The program warns when the measured mean misses the target by more than eight gray levels. The solver tries to preserve global brightness. Uniform radii can merge dense shadows or leave very sparse regions too bright. Inspect the rendered preview at the final resolution. Physical ink and paper require their own calibration.
+
+## Diagnostics
+
+`sample --report out/run.json` records the input and working dimensions, target gray, chosen radius, number of attempts, pixel visits and separate timings for decoding, optimization, calibration, analysis and output. Optimization time sums all attempts. Rebuilds and visits describe the chosen placement. With `--preview`, the report includes the measured preview mean and the mean absolute error of corresponding regional means on an 8 × 8 grid. The regional reference is the working image. The overall target comes from the input before resizing.
+
+For a radial spectrum add `--spectrum` to `sample` or `analyze`. The latter accepts a saved file. Use a uniform field to measure sampling quality. Image content contributes to low frequencies on real photos.
 
 ## Options
 
@@ -29,11 +76,11 @@ The SVG contains one circle per point. Open it in a browser or a vector editor t
 | `--precision` | f64 | Use f32 for single precision. The spectrum always accumulates in f64. |
 | `--boundary` | reflect | Reflect an overshoot or select clamp to stop at the boundary. |
 | `--seed` | 42 | Unsigned 64-bit seed. Repeat with the same executable, options and input to reproduce coordinates. |
-| `--radius` | 0.28 × spacing | Radius in source pixels. Change this to adjust the ink coverage without moving points. |
+| `--radius` | 0.28 × spacing | Radius in working pixels. Change this to adjust the ink coverage without moving points. |
 | `--scale` | 4 | Positive integer preview magnification. The preview limit is 268,435,456 pixels. |
 | `-o, --output` | stipple.svg | Vector drawing with one circle per sample. |
 | `--preview` | omitted | Optional grayscale PNG of the circles. |
-| `--reconstruct` | omitted | Optional grayscale PNG at input resolution. |
+| `--reconstruct` | omitted | Optional grayscale PNG at working resolution. |
 | `--report` | diagnostics.json | Optimization time, parameters, rebuilds, neighbor count and radial power. |
 
 Create output directories before running. Existing files at the output paths are replaced. Use separate paths for every file. For a quick proof, start with a small grayscale image and 20–60 passes. Increase the point count to retain finer features. Reduce the disk radius if the shadows merge.
@@ -54,6 +101,16 @@ do
     --reconstruct "assets/${name}-reconstruction.png" --report "assets/${name}.json"
 done
 ```
+
+## Version 0.3 checks
+
+```sh
+cargo build --release --locked -p gbn-stipple --examples
+target/release/examples/tone
+taskset -c 0 target/release/examples/pale_pixel
+```
+
+Both checks use a 192 × 192 field, 1,024 points, six f64 passes, σ = 0.70, seed 42 and reflected boundaries. The [flat-field check](benchmarks/tone.csv) compares a radius of 1.68 with automatically fitted radii. The [pixel scan check](benchmarks/pale-pixel.csv) alternates a single center pixel between 129 and 254 on a background of 128. Discarding warm-up round 0, the median times on the shared VM were 0.447 and 0.427 s. The small timing difference can fluctuate. The deterministic candidate counts were 21,690,673 and 26,640,720. Both runs required one full rebuild.
 
 ## Reproduce the measurements
 

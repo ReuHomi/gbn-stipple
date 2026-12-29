@@ -117,3 +117,56 @@ fn invalid_requests_fail_cleanly() {
         );
     }
 }
+
+#[test]
+fn progress_and_cancellation() {
+    let map = Density::new(20, 20, &[110; 400]).unwrap();
+    let settings = Settings {
+        points: 200,
+        iterations: 3,
+        ..Default::default()
+    };
+    let mut moves = vec![];
+    let result = optimize_with_progress::<f32>(&map, settings, |v| {
+        moves.push(v);
+        v < 200
+    });
+    assert_eq!(result.unwrap_err(), "Cancelled");
+    assert_eq!(moves, [0, 128, 200]);
+    let mut end = 0;
+    let d = optimize_with_progress::<f32>(&map, settings, |v| {
+        end = v;
+        true
+    })
+    .unwrap();
+    assert_eq!(end, 600);
+    assert_eq!(
+        d.points(),
+        optimize::<f32>(&map, settings).unwrap().points()
+    );
+}
+
+#[test]
+fn matched_sheets_recover_mean_without_moving_points() {
+    for value in [63u8, 191] {
+        let map = Density::new(48, 48, &vec![value; 48 * 48]).unwrap();
+        let d = optimize::<f64>(
+            &map,
+            Settings {
+                points: 100,
+                iterations: 6,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (radius, estimated) = d.match_radius(value as f64).unwrap();
+        assert!((estimated - value as f64).abs() < 1.);
+        for gray in [
+            d.preview(4, radius).unwrap(),
+            d.reconstruct_matched(value as f64).unwrap(),
+        ] {
+            let mean = gray.iter().map(|&v| v as f64).sum::<f64>() / gray.len() as f64;
+            assert!((mean - value as f64).abs() < 8., "{mean} vs {value}");
+        }
+    }
+}

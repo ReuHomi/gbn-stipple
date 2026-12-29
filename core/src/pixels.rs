@@ -77,35 +77,47 @@ struct Pixel<T> {
     a: T,
 }
 
-pub(crate) struct Field<T> {
+const TILE: usize = 12;
+pub(crate) struct Field<'a, T> {
+    ink: &'a [u8],
+    // Minimum nonzero ink gives the widest kernel in each tile.
+    minima: Vec<u8>,
+    spans: Vec<std::ops::Range<usize>>,
+    pub visits: u64,
     w: usize,
     h: usize,
-    pixels: Vec<Pixel<T>>,
+    pixels: [Pixel<T>; 256],
     uniform: bool,
     widest: T,
     inv: T,
     radius: T,
 }
 
-impl<T: Float> Field<T> {
-    pub fn new(image: &Density, n: usize, sigma: T) -> Self {
+impl<'a, T: Float> Field<'a, T> {
+    pub fn new(image: &'a Density, n: usize, sigma: T) -> Self {
         let w = image.width;
         let h = image.height;
         let scale = n as f64 / image.mass as f64;
-        let mut widest = T::infinity();
-        let pixels = image
-            .ink
-            .iter()
-            .map(|&ink| {
-                let weight = scalar::<T>(ink as f64 * scale);
-                let a = scalar::<T>(ink as f64 * (w * h) as f64 / image.mass as f64);
-                if ink > 0 {
-                    widest = widest.min(a);
+        let pixels = std::array::from_fn(|ink| Pixel {
+            weight: scalar(ink as f64 * scale),
+            a: scalar(ink as f64 * (w * h) as f64 / image.mass as f64),
+        });
+        let cols = w.div_ceil(TILE);
+        let mut minima = vec![0; cols * h.div_ceil(TILE)];
+        for (y, row) in image.ink.chunks_exact(w).enumerate() {
+            for (x, &v) in row.iter().enumerate() {
+                let slot = &mut minima[(y / TILE) * cols + x / TILE];
+                if v > 0 && (*slot == 0 || v < *slot) {
+                    *slot = v;
                 }
-                Pixel { weight, a }
-            })
-            .collect();
+            }
+        }
+        let widest = pixels[*minima.iter().filter(|&&v| v > 0).min().unwrap() as usize].a;
         Self {
+            ink: &image.ink,
+            minima,
+            spans: Vec::new(),
+            visits: 0,
             w,
             h,
             pixels,
@@ -129,14 +141,15 @@ impl<T: Float> Field<T> {
         (sum, moment)
     }
 
-    pub fn force(&self, p: Point<T>, a: T) -> Point<T> {
+    pub fn force(&mut self, p: Point<T>, a: T) -> Point<T> {
         let two = scalar::<T>(2.);
         let min_b = two * a * self.widest / (a + self.widest);
         let r = self.radius / min_b.sqrt();
         if self.uniform {
             let (sx, mx) = Self::axis(p.x, self.w, r, min_b * self.inv);
             let (sy, my) = Self::axis(p.y, self.h, r, min_b * self.inv);
-            let s = -self.pixels[0].weight * min_b * min_b;
+            self.visits += (span(p.x, r, self.w).len() + span(p.y, r, self.h).len()) as u64;
+            let s = -self.pixels[self.ink[0] as usize].weight * min_b * min_b;
             return Point {
                 x: s * mx * sy,
                 y: s * my * sx,
@@ -147,23 +160,112 @@ impl<T: Float> Field<T> {
             y: T::zero(),
         };
         let xs = span(p.x, r, self.w);
-        for y in span(p.y, r, self.h) {
-            let dy = p.y - scalar(y as f64 + 0.5);
-            for x in xs.clone() {
-                let q = self.pixels[y * self.w + x];
-                if q.weight == T::zero() {
+        let ys = span(p.y, r, self.h);
+        let cols = self.w.div_ceil(TILE);
+        let limit = self.radius * self.radius;
+        for ty in ys.start / TILE..ys.end.div_ceil(TILE) {
+            let y0 = (ty * TILE).max(ys.start);
+            let y1 = ((ty + 1) * TILE).min(ys.end);
+            let dy = p.y - p.y.clamp(scalar(y0 as f64), scalar(y1 as f64));
+            self.spans.clear();
+            for tx in xs.start / TILE..xs.end.div_ceil(TILE) {
+                let min = self.minima[ty * cols + tx];
+                if min == 0 {
                     continue;
                 }
-                let dx = p.x - scalar(x as f64 + 0.5);
-                let b = two * a * q.a / (a + q.a);
-                let d = b * (dx * dx + dy * dy);
-                if d <= self.radius * self.radius {
-                    let s = q.weight * b * b * (-self.inv * d).exp();
-                    f.x = f.x - dx * s;
-                    f.y = f.y - dy * s;
+                let x0 = (tx * TILE).max(xs.start);
+                let x1 = ((tx + 1) * TILE).min(xs.end);
+                let dx = p.x - p.x.clamp(scalar(x0 as f64), scalar(x1 as f64));
+                let q = self.pixels[min as usize].a;
+                let b = two * a * q / (a + q);
+                // The box contains every pixel center. Keep a small margin for rounding.
+                if b * (dx * dx + dy * dy) > limit * (T::one() + scalar::<T>(8.) * T::epsilon()) {
+                    continue;
+                }
+                if let Some(last) = self.spans.last_mut()
+                    && last.end == x0
+                {
+                    last.end = x1;
+                } else {
+                    self.spans.push(x0..x1);
+                }
+            }
+            // Keep the original row-major accumulation order across tile boundaries.
+            for y in y0..y1 {
+                let dy = p.y - scalar(y as f64 + 0.5);
+                for range in &self.spans {
+                    self.visits += range.len() as u64;
+                    for x in range.clone() {
+                        let q = self.pixels[self.ink[y * self.w + x] as usize];
+                        if q.weight == T::zero() {
+                            continue;
+                        }
+                        let dx = p.x - scalar(x as f64 + 0.5);
+                        let b = two * a * q.a / (a + q.a);
+                        let d = b * (dx * dx + dy * dy);
+                        if d <= limit {
+                            let s = q.weight * b * b * (-self.inv * d).exp();
+                            f.x = f.x - dx * s;
+                            f.y = f.y - dy * s;
+                        }
+                    }
                 }
             }
         }
         f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compare<T: Float + std::fmt::Debug>() {
+        let (w, h) = (83, 47);
+        let mut img = vec![255; w * h];
+        for (i, v) in img.iter_mut().enumerate() {
+            if (i % w) / 12 != 3 && (i / w) / 12 != 1 {
+                *v = ((i * 97) % 204) as u8;
+            }
+        }
+        img[w * 23 + 43] = 254;
+        let map = Density::new(w, h, &img).unwrap();
+        let mut field = Field::<T>::new(&map, 640, scalar(1.2));
+        for k in 0..48 {
+            let p = Point {
+                x: scalar::<T>((k * 19 % 83) as f64 + 0.125),
+                y: scalar::<T>((k * 11 % 47) as f64 + 0.875),
+            };
+            let a = scalar::<T>(0.1 + (k % 9) as f64 * 0.3);
+            let mut reference = Point {
+                x: T::zero(),
+                y: T::zero(),
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    let q = field.pixels[map.ink[y * w + x] as usize];
+                    if q.weight == T::zero() {
+                        continue;
+                    }
+                    let b = (a + a) * q.a / (a + q.a);
+                    let dx = p.x - scalar(x as f64 + 0.5);
+                    let dy = p.y - scalar(y as f64 + 0.5);
+                    let d = b * (dx * dx + dy * dy);
+                    if d <= field.radius * field.radius {
+                        let s = q.weight * b * b * (-field.inv * d).exp();
+                        reference.x = reference.x - dx * s;
+                        reference.y = reference.y - dy * s;
+                    }
+                }
+            }
+            assert_eq!(field.force(p, a), reference);
+        }
+        assert!(field.visits < (w * h * 48 / 2) as u64);
+    }
+
+    #[test]
+    fn tiles_preserve_full_scan_across_empty_bands_and_pale_pixels() {
+        compare::<f32>();
+        compare::<f64>();
     }
 }

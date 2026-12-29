@@ -14,7 +14,7 @@ fn measure<T: num_traits::Float>(sigma: f64) {
     let start = Instant::now();
     let d = optimize::<T>(&field, settings).unwrap();
     let seconds = start.elapsed().as_secs_f64();
-    let mut report = report::diagnostics(&d, settings, seconds);
+    let mut report = report::diagnostics(&d, settings, seconds, true);
     report["image"] = "200x200 uniform gray 128".into();
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }

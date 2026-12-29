@@ -2,6 +2,8 @@
 
 **How much shading can you recover from identical black dots?**
 
+GBN Stipple converts photographs and density maps into reusable point sets in pure Rust. Version 0.3 adds JPEG and transparent PNG input, portable drawings, quick previews and mean gray matching. Everything runs locally on the CPU.
+
 [![A white sun sets behind five ridges drawn with 12,000 black dots.](assets/dusk.png)](assets/dusk.svg)
 
 The shadows above contain more dots. Every circle has the same radius. Follow the image link to inspect the [vector drawing](assets/dusk.svg), or compare it with the grayscale image recovered from the dot positions below.
@@ -21,21 +23,39 @@ The two scenes use the same settings, including 60 passes and a radius of 0.65 i
 
 ## Quick start
 
-GBN Stipple is a pure Rust library and command-line program for headless CPU rendering. Install Rust 1.95 or later with Cargo. Run these commands from a terminal.
+Install Rust 1.95 or later with Cargo. Open the included point file first, then try a new image.
 
 ```sh
 git clone https://github.com/ReuHomi/gbn-stipple.git
 cd gbn-stipple
 cargo build --release --locked
-target/release/gbn-stipple-cli assets/knot-input.png \
-  --points 4000 --iterations 25 --sigma 0.70 --seed 42 \
-  --precision f64 --boundary reflect --output print.svg \
-  --preview dots.png --reconstruct tone.png --report run.json
+target/release/gbn-stipple-cli render assets/dusk.gbn.json -o print.svg
+target/release/gbn-stipple-cli preview assets/knot-input.png --tone match -o proof.png
 ```
 
-Substitute a grayscale PNG without alpha. Open `print.svg` for the vector result, `dots.png` for a magnified preview and `tone.png` for the reconstruction. Existing outputs are overwritten. See the [guide](GUIDE.md#options) for precision, scale and boundary controls.
+Use a JPEG or PNG in place of the sample image. The first command below optimizes the points. The other three use the saved file alone.
 
-## 02 · How it works
+```sh
+target/release/gbn-stipple-cli sample assets/knot-input.png -n 4000 -i 25 \
+  --tone match -o knot.gbn.json --preview dots.png --report run.json
+target/release/gbn-stipple-cli render knot.gbn.json -o knot.svg
+target/release/gbn-stipple-cli render knot.gbn.json --width-px 1600 -o large.png
+target/release/gbn-stipple-cli reconstruct knot.gbn.json -o recovered.png
+```
+
+Existing outputs are overwritten. The [guide](GUIDE.md) covers the original single-command interface, progress, cancellation and optional spectrum analysis.
+
+## 02 · Same points, different ink coverage
+
+| Fixed radius | Matched mean | Matched reconstruction |
+|:---:|:---:|:---:|
+| [![Landscape with a fixed radius](assets/dusk-fixed.png)](assets/dusk-fixed.png) | [![The same points with a fitted radius](assets/dusk-match.png)](assets/dusk-match.png) | [![Shading recovered using the stored mean](assets/dusk-recovered.png)](assets/dusk-recovered.png) |
+
+Both drawings use the same [4,200 points](assets/dusk.gbn.json). The source has a mean gray of **123.81** on a 0–255 scale. Fitting the radius changes the preview mean from **191.93 to 123.73**. Across an 8 × 8 grid, the mean absolute difference in regional gray levels is **4.46**. See the [measurement](benchmarks/dusk-match.json) and [tone controls](GUIDE.md#tone-controls).
+
+Matching the overall mean cannot guarantee local contrast. Very dark areas can merge. The saved file includes the original mean because coordinates alone encode relative density.
+
+## 03 · How it works
 
 This implementation follows Abdalla G. M. Ahmed’s [*Serial Gaussian-Blue-Noise Stippling*](https://doi.org/10.2312/cgvc.20241226) (2024) and the adaptive gradient in Ahmed, Ren and Wonka’s [*Gaussian Blue Noise*](https://doi.org/10.1145/3550454.3555519) (2022).
 
@@ -53,6 +73,12 @@ $$
 The [research notes](RESEARCH.md) derive the update, explain the step size and describe when local work scales linearly. The [core library](core/src/lib.rs) contains the numerical code. The [CLI](cli/src/main.rs) handles PNGs and reports.
 
 ## Single-core benchmarks
+
+### Version 0.3 checks
+
+Two [uniform test images](benchmarks/tone.csv) with gray levels 63 and 191 produced the same mean of 192.15 at fixed radius. Matched previews measured **62.66** and **191.45**. The [pale pixel test](benchmarks/pale-pixel.csv) measures the effect of a single wide kernel on pixel visits. See the [measurement procedure](GUIDE.md#version-03-checks).
+
+### Original 0.1 baseline
 
 Both release runs used **10,000 points × 10,000 passes** on a 200 × 200 uniform gray field (128), seed 42 and reflected boundaries. Each process was pinned to a single logical CPU on a Linux VM reporting an Intel Xeon Platinum 8573C, with Rust 1.101.0. The runs overlapped on separate logical CPUs and shared the VM with build jobs. Times measure elapsed optimization time, including initialization. Kernel widths differ, so these timings cannot isolate the cost of precision.
 
