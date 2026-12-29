@@ -3,6 +3,7 @@ message: "Please cite this implementation together with the two papers listed be
 title: "GBN Stipple"
 type: software
 version: 0.3.0
+license: Apache-2.0
 authors:
   - name: ReuHomi
 repository-code: "https://github.com/ReuHomi/gbn-stipple"

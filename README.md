@@ -110,3 +110,7 @@ cargo fmt --all -- --check
 ```
 
 The tests compare the analytical gradient with finite differences, check nearest neighbors against exhaustive search after each move, and verify byte-identical coordinates and SVG output for repeated seeds.
+
+## License
+
+Copyright 2026 ReuHomi. Licensed under the [Apache License 2.0](LICENSE). The papers and dependencies keep their own licenses. See [ATTRIBUTION.md](ATTRIBUTION.md).

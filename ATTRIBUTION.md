@@ -8,4 +8,4 @@ The authors of those papers retain credit for their methods and publications. Se
 
 The [input generator](cli/examples/inputs.rs) draws the trefoil and landscape procedurally. All gallery dots and grayscale reconstructions were rendered by this repository. The [spectrum plot](cli/examples/spectrum.rs) uses the committed benchmark reports.
 
-The [Cargo lockfile](Cargo.lock) lists dependency versions. Each dependency retains its own license.
+The [Cargo lockfile](Cargo.lock) lists dependency versions. Each dependency retains its own license. The code, documentation and generated images in this repository are available under the [Apache License 2.0](LICENSE).
