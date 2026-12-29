@@ -1,0 +1,13 @@
+[package]
+name = "gbn-stipple-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+gbn-stipple = { path = "../core" }
+png = "0.18"
+num-traits = "0.2"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"

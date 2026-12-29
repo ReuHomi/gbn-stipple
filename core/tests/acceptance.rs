@@ -1,0 +1,119 @@
+use gbn_stipple::*;
+
+#[test]
+fn deterministic_coordinates_and_svg() {
+    let map = Density::new(8, 8, &[128; 64]).unwrap();
+    let run = |seed| {
+        let d = optimize::<f64>(
+            &map,
+            Settings {
+                points: 50,
+                iterations: 10,
+                seed,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let coords: Vec<_> = d
+            .points()
+            .iter()
+            .flat_map(|p| [p.x, p.y])
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        let mut svg = Vec::new();
+        d.svg(&mut svg, 0.3).unwrap();
+        (coords, svg)
+    };
+    assert_eq!(run(11), run(11));
+    assert_ne!(run(11).0, run(12).0);
+}
+
+#[test]
+fn cutoff_is_below_machine_precision() {
+    for (k, eps) in [
+        (cutoff::<f32>() as f64, f32::EPSILON as f64),
+        (cutoff::<f64>(), f64::EPSILON),
+    ] {
+        assert!((6.0..=9.0).contains(&k));
+        assert!((-k * k / 2.).exp() <= eps * (1. + 1e-12));
+    }
+}
+
+#[test]
+fn uniform_gray_loses_low_frequency_energy() {
+    let map = Density::new(40, 40, &[128; 1600]).unwrap();
+    let run = |iterations| {
+        spectrum(
+            &optimize::<f64>(
+                &map,
+                Settings {
+                    points: 400,
+                    iterations,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        )
+    };
+    let initial = run(0);
+    let last = run(80);
+    assert!(last.low_frequency_power < 0.003);
+    assert!(last.low_frequency_power < initial.low_frequency_power / 10.);
+    assert!(last.radial_power.iter().any(|&v| v > 0.5));
+}
+
+#[test]
+fn adaptive_tone_and_bounds() {
+    let gray: Vec<_> = (0..128).map(|k| if k % 16 < 8 { 0 } else { 204 }).collect();
+    let map = Density::new(16, 8, &gray).unwrap();
+    for boundary in [Boundary::Reflect, Boundary::Clamp] {
+        let d = optimize::<f32>(
+            &map,
+            Settings {
+                points: 96,
+                iterations: 20,
+                boundary,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            d.points()
+                .iter()
+                .all(|p| (0.0..=16.).contains(&p.x) && (0.0..=8.).contains(&p.y))
+        );
+        assert!(d.points().iter().filter(|p| p.x < 8.).count() > 70);
+        let r = d.reconstruct();
+        let mean = |start| {
+            r.as_chunks::<16>()
+                .0
+                .iter()
+                .flat_map(|row| &row[start..start + 8])
+                .map(|&v| v as usize)
+                .sum::<usize>()
+                / 64
+        };
+        assert!(mean(0) + 80 < mean(8));
+        assert_eq!(d.preview(3, 0.4).unwrap().len(), 128 * 9);
+    }
+}
+
+#[test]
+fn invalid_requests_fail_cleanly() {
+    assert!(Density::new(1, 1, &[255]).is_err());
+    assert!(Density::new(2, 1, &[0]).is_err());
+    let map = Density::new(1, 1, &[0]).unwrap();
+    for (points, sigma) in [(1, 1.), (30, 0.), (30, f64::NAN)] {
+        assert!(
+            optimize::<f32>(
+                &map,
+                Settings {
+                    points,
+                    sigma,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+    }
+}
