@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "Please cite this implementation together with the two papers listed below."
+title: "GBN Stipple"
+type: software
+version: 0.1.0
+authors:
+  - name: ReuHomi
+repository-code: "https://github.com/ReuHomi/gbn-stipple"
+references:
+  - type: conference-paper
+    title: "Serial Gaussian-Blue-Noise Stippling"
+    authors:
+      - family-names: Ahmed
+        given-names: Abdalla G. M.
+    year: 2024
+    doi: "10.2312/cgvc.20241226"
+  - type: article
+    title: "Gaussian Blue Noise"
+    journal: ACM Transactions on Graphics
+    volume: 41
+    issue: 6
+    year: 2022
+    doi: "10.1145/3550454.3555519"
+    authors:
+      - family-names: Ahmed
+        given-names: Abdalla G. M.
+      - family-names: Ren
+        given-names: Jing
+      - family-names: Wonka
+        given-names: Peter

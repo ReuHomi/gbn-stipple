@@ -1,0 +1,46 @@
+# From kernel shapes to a serial update
+
+[Gallery](README.md) · [Source documents](docs/README.md) · [Reproduction commands](GUIDE.md)
+
+## Units and signs
+
+Use pixel coordinates in the rectangle $[0,W] \times [0,H]$. A pixel at column $c$ and row $r$ has center $(c+1/2,r+1/2)$. Define $u=WH/N$ and $s=\sigma\sqrt{u}$, where the CLI option `--sigma` specifies a width in nominal spacings.
+
+The initial samples come from stratified inverse CDF sampling. [pixels.rs](core/src/pixels.rs) divides the row distribution into strips of prescribed mass, then stratifies the horizontal distribution of each strip. SplitMix64 jitters both coordinates within the central 76% of each stratum. This initialization is an implementation choice.
+
+For pixel darkness $m_p=255-I_p$ and total darkness $M$, the fixed pixel mass is $w_p=-Nm_p/M$. All samples have mass $+1$, so the signed masses sum to zero. We choose the pixel shape $a_p=WHm_p/M$ to track relative density. White pixels contribute nothing. The paper describes the negative kernels and leaves these discretization choices open.
+
+## A single move
+
+Ahmed (2024), algorithm 2 gives $a_i=u/d_i^2$, where $d_i$ is the Euclidean distance to the closest other sample. We floor the squared distance at $u\epsilon$ for the selected scalar type. Hold the shapes fixed while differentiating.
+
+For each other sample or nonzero pixel $j$, set $b_{ij}=2a_ia_j/(a_i+a_j)$. Equations 31 and 32 in Ahmed, Ren and Wonka (2022) give the following gradient, with signed weights for the density map.
+
+$$
+\nabla E_i = -\frac{\pi}{N}\sum_{j\ne i} w_j b_{ij}^2
+\exp\left(-\frac{b_{ij}\lVert x_i-x_j\rVert^2}{2s^2}\right)(x_i-x_j).
+$$
+
+[optimize.rs](core/src/optimize.rs) accumulates $F_i=-(N/\pi)\nabla E_i$ and moves to $x_i+\eta_iF_i$ before applying the boundary rule. Our step size is $0.10/(\sigma^2a_i^2)$, reduced as needed to limit the move to $0.2d_i$. The scalar step absorbs the constant factor. A zero force leaves the point fixed. A finite-difference test differentiates the signed loss in equation 30 while keeping the shapes fixed.
+
+Each move becomes visible immediately. We rescan the moving point, replace any closer neighbor and rescan any point whose previous nearest moved away. This last case implements step 8 of algorithm 3. Removing it can leave stale shapes even when the moving point has a correct new neighbor.
+
+## Support and cost
+
+[neighbors.rs](core/src/neighbors.rs) uses a balanced k-d tree. At a rebuild we include each pair within $ks/\sqrt{b_{ij}}$, where $k=\max(6,\sqrt{-2\ln\epsilon})$. This gives 6.00 standard deviations for f32 and 8.49 for f64. Searching from the wider kernel catches pairs across sharp transitions. The force list is an approximation between rebuilds as the shapes and distances change.
+
+A second list handles nearest neighbors. If neither point has crossed its rebuild threshold, the previous nearest of point $i$ is still within $2d_i$ using its original spacing. A new nearest must therefore have started within $3\max(d_i,d_j)$. The code retains these candidates and rebuilds both lists immediately if **any** displacement exceeds half its original nearest distance. The initial construction is excluded from the rebuild count. The tests compare all maintained neighbors against exhaustive search after every move.
+
+Under bounded local occupancy, the sample interaction work per pass is linear in the number of points. Tree construction, range queries, and pixel work have separate costs. Densely clustered points and wide kernels can increase those costs. For a uniform image the pixel sum separates by axis. For general images the solver visits a box bounded by the widest nonzero pixel kernel and checks each pair's support. Very pale pixels and large images can make this much slower.
+
+## Reconstruction and spectral checks
+
+[render.rs](core/src/render.rs) rebuilds shapes from final coordinates and sums $a_i\exp(-a_i\lVert x-x_i\rVert^2/(2s^2))$ at pixel centers. The peak becomes black and zero density becomes white. The original map and optimizer neighbor lists are unnecessary. Peak scaling loses absolute exposure. Two constant gray inputs of equal size produce the same density after normalization.
+
+[spectrum.rs](core/src/spectrum.rs) computes the point DFT in f64 without rasterizing circles. For each nonzero mode $(k,l)$ it measures
+
+$$
+P(k,l)=\frac{1}{N}\left|\sum_j e^{2\pi\mathrm{i}(kx_j/W+ly_j/H)}\right|^2.
+$$
+
+Only one member of each conjugate pair contributes. Frequencies use cycles per nominal spacing. The first bin is centered at $\sqrt{u}/\max(W,H)$. Bin centers are integer multiples of this width, capped at 160 bins and approximately 1.5 cycles per spacing. Low power averages individual modes in bins centered at or below 0.25, with at least one bin. Independent uniform random points have expected power 1. A small value indicates suppressed long-wavelength variation on a uniform field. On an image, the intended shading itself contributes low-frequency power.
