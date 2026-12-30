@@ -1,12 +1,11 @@
-use crate::{Edge, Precision, Result, Tone};
+use crate::{
+    Edge, Precision, Result, Tone,
+    output::{at, save},
+};
 use gbn_stipple::{Distribution, Point, Settings};
 use num_traits::Float;
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::File,
-    io::{BufReader, BufWriter, Write},
-    path::Path,
-};
+use std::{fs::File, io::BufReader, path::Path};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,18 +123,15 @@ impl Project {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mut writer = BufWriter::new(File::create(path)?);
-        serde_json::to_writer(&mut writer, self)?;
-        writer.flush()?;
-        Ok(())
+        save(path, |out| Ok(serde_json::to_writer(out, self)?))
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
+        let file = at(path, File::open(path))?;
         if file.metadata()?.len() > 512 * 1024 * 1024 {
             return Err("Project exceeds 512 MiB".into());
         }
-        let p: Self = serde_json::from_reader(BufReader::new(file))?;
+        let p: Self = at(path, serde_json::from_reader(BufReader::new(file)))?;
         let known = match p.version {
             1 => p.algorithm == "serial-gbn-0.3" && p.mask.is_none(),
             2 => p.algorithm == ALGORITHM,

@@ -103,3 +103,44 @@ fn physical_csv_and_svg_share_origin_and_scale() {
     );
     assert!(l.check(1., 0.5, None).unwrap().passes());
 }
+
+#[test]
+fn corridors_as_wide_as_the_disk_keep_seeds_apart() {
+    fn check<T: num_traits::Float>(vertical: bool) {
+        let cells: Vec<_> = (0..900)
+            .map(|i| if vertical { i % 30 } else { i / 30 } % 10 == 5)
+            .collect();
+        let mask = Mask::new(30, 30, &cells).unwrap();
+        let map = Density::new(30, 30, &[0; 900])
+            .unwrap()
+            .with_mask(mask.clone(), 0.5)
+            .unwrap();
+        let settings = Settings {
+            points: 300,
+            iterations: 3,
+            ..Default::default()
+        };
+        let dots = optimize::<T>(&map, settings).unwrap();
+        let layout = Layout::new(&dots, 0.01, None, 0., None).unwrap();
+        let spacing = layout.check(0., 0., Some(&mask)).unwrap();
+        assert!(spacing.closest > 0.);
+        assert_eq!(spacing.outside_mask, 0);
+    }
+    for vertical in [true, false] {
+        check::<f32>(vertical);
+        check::<f64>(vertical);
+    }
+}
+
+#[test]
+fn tangent_disks_pass_at_every_page_scale() {
+    let mask = Mask::new(3, 3, &[true; 9]).unwrap();
+    let r = 0.7;
+    let dots =
+        Distribution::from_points(3, 3, 0.7, [r, 2.3].map(|x| Point { x, y: r }).to_vec()).unwrap();
+    for width in 1..2000 {
+        let layout = Layout::new(&dots, r, Some(width as f64 * 0.1), 0., None).unwrap();
+        let s = layout.check(0., 0., Some(&mask)).unwrap();
+        assert_eq!((s.outside_artwork, s.outside_mask), (0, 0), "{width}");
+    }
+}

@@ -57,7 +57,7 @@ impl Print {
             "overlapping_pairs":s.overlapping_pairs,"violating_pairs":s.violating_pairs,
             "outside_artwork":s.outside_artwork,"outside_mask":s.outside_mask,"passes":passes
         });
-        println!(
+        say!(
             "{} points, closest centers {:.5} {}, minimum gap {:.5} {}",
             p.points.len(),
             s.closest,
@@ -66,9 +66,12 @@ impl Print {
             layout.unit()
         );
         if !passes {
-            eprintln!(
+            note!(
                 "Warning: {} violating pairs ({} overlaps), {} disks cross the artwork boundary, {} violate the mask",
-                s.violating_pairs, s.overlapping_pairs, s.outside_artwork, s.outside_mask
+                s.violating_pairs,
+                s.overlapping_pairs,
+                s.outside_artwork,
+                s.outside_mask
             );
         }
         Ok(Job {
@@ -92,13 +95,13 @@ impl Job {
         if csv && ruler {
             return Err("The ruler is an SVG option".into());
         }
-        let mut out = BufWriter::new(File::create(path)?);
-        if csv {
-            self.layout.csv(&mut out)?;
-        } else {
-            self.layout.svg(&mut out, ruler)?;
-        }
-        out.flush()?;
-        Ok(())
+        save(path, |out| {
+            if csv {
+                self.layout.csv(out)?;
+            } else {
+                self.layout.svg(out, ruler)?;
+            }
+            Ok(())
+        })
     }
 }

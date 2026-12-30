@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Result, output::at};
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use std::path::Path;
 
@@ -51,17 +51,17 @@ fn grayscale(image: DynamicImage, background: u8) -> GrayImage {
 }
 
 pub fn load(path: &Path, background: u8, max_side: u32) -> Result<Photo> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    let mut reader = at(path, ImageReader::open(path))?.with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
+    let mut decoder = at(path, reader.into_decoder())?;
     let (w, h) = decoder.dimensions();
     if !(1..=67_108_864).contains(&(w as u64 * h as u64)) {
         return Err("Use an image of at most 64 megapixels".into());
     }
     let orientation = decoder.orientation()?;
-    let mut decoded = DynamicImage::from_decoder(decoder)?;
+    let mut decoded = at(path, DynamicImage::from_decoder(decoder))?;
     decoded.apply_orientation(orientation);
     let mut gray = grayscale(decoded, background);
     let original = [gray.width(), gray.height()];
