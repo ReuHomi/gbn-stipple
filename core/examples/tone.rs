@@ -1,5 +1,5 @@
 //! Reproduce the two flat-field measurements from the guide.
-use gbn_stipple::{Density, Settings, optimize};
+use gbn_stipple::{Density, Initial, Settings, optimize};
 fn mean(values: Vec<u8>) -> f64 {
     values.iter().map(|&v| v as u64).sum::<u64>() as f64 / values.len() as f64
 }
@@ -7,6 +7,7 @@ fn main() {
     let settings = Settings {
         points: 1024,
         iterations: 6,
+        initial: Initial::Stratified,
         ..Default::default()
     };
     println!("target,fixed,fixed_reconstruction,radius,matched,matched_reconstruction");

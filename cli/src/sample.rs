@@ -100,10 +100,11 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
     let area = (w * h) as f64;
     let mut settings = Settings {
         points: opts.points.unwrap_or(if opts.draft { 2500 } else { 10000 }),
-        iterations: opts.iterations.unwrap_or(if opts.draft { 12 } else { 100 }),
+        iterations: opts.iterations.unwrap_or(if opts.draft { 12 } else { 500 }),
         sigma: opts.sigma,
         seed: opts.seed,
         boundary: opts.boundary.into(),
+        initial: opts.start().into(),
     };
     if fit_count {
         let estimate = area * coverage / (std::f64::consts::PI * opts.radius.unwrap().powi(2));

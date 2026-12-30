@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn local_updates_match_full_search_after_every_move() {
         let map = Density::new(12, 8, &[120; 96]).unwrap();
-        let mut p = map.seed::<f64>(48, 221).unwrap();
+        let mut p = map.seed::<f64>(48, 221, Initial::Stratified).unwrap();
         let mut lists = Lists::new(&p, 2., 0.7);
         for k in 0..500 {
             let i = k % p.len();

@@ -170,3 +170,75 @@ fn matched_sheets_recover_mean_without_moving_points() {
         }
     }
 }
+
+#[test]
+fn random_starts_stay_isotropic_while_strata_keep_a_lattice() {
+    let map = Density::new(60, 60, &[128; 3600]).unwrap();
+    let ring = |initial| {
+        let settings = Settings {
+            points: 900,
+            iterations: 60,
+            initial,
+            ..Default::default()
+        };
+        let s = spectrum(&optimize::<f64>(&map, settings).unwrap());
+        // Annuli from 0.9 to 1.1 cycles per spacing hold the first lattice peak.
+        let bins: Vec<_> = (0..s.anisotropy.len())
+            .filter(|&k| (0.9..=1.1).contains(&((k + 1) as f64 * s.bin_width)))
+            .collect();
+        bins.iter().map(|&k| s.anisotropy[k]).sum::<f64>() / bins.len() as f64
+    };
+    let (random, strata) = (ring(Initial::Random), ring(Initial::Stratified));
+    assert!(random < 1.6, "{random}");
+    assert!(strata > 3., "{strata}");
+}
+
+#[test]
+fn random_starts_follow_the_density() {
+    // Three quarters of the mass lies in the left half.
+    let weights: Vec<f64> = (0..800)
+        .map(|i| if i % 40 < 20 { 3. } else { 1. })
+        .collect();
+    let map = Density::from_weights(40, 20, &weights).unwrap();
+    let settings = Settings {
+        points: 10000,
+        iterations: 0,
+        ..Default::default()
+    };
+    let d = optimize::<f32>(&map, settings).unwrap();
+    let left = d.points().iter().filter(|p| p.x < 20.).count();
+    // Four binomial standard deviations.
+    assert!(left.abs_diff(7500) < 174, "{left}");
+}
+
+#[test]
+fn expelled_points_stay_next_to_the_drawing() {
+    // A dark disk on white. Random surpluses push points across its edge.
+    let (w, center) = (96, 48.);
+    let gray: Vec<u8> = (0..w * w)
+        .map(|i| {
+            let (x, y) = ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+            if (x - center).hypot(y - center) < 24. {
+                40
+            } else {
+                255
+            }
+        })
+        .collect();
+    let map = Density::new(w, w, &gray).unwrap();
+    for seed in 0..12 {
+        let settings = Settings {
+            points: 300,
+            iterations: 60,
+            seed,
+            ..Default::default()
+        };
+        let d = optimize::<f64>(&map, settings).unwrap();
+        let farthest = d
+            .points()
+            .iter()
+            .map(|p| (p.x - center).hypot(p.y - center))
+            .fold(0., f64::max);
+        assert!(farthest < 27., "seed {seed}: {farthest}");
+    }
+}

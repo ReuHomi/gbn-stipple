@@ -9,7 +9,7 @@ mod report;
 mod sample;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use gbn_stipple::{Boundary, Distribution};
+use gbn_stipple::{Boundary, Distribution, Initial};
 use num_traits::Float;
 use output::{at, note, save, save_json, say};
 use project::Project;
@@ -48,6 +48,21 @@ impl From<Edge> for Boundary {
         match value {
             Edge::Reflect => Self::Reflect,
             Edge::Clamp => Self::Clamp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum Start {
+    Random,
+    Stratified,
+}
+impl From<Start> for Initial {
+    fn from(value: Start) -> Self {
+        match value {
+            Start::Random => Self::Random,
+            Start::Stratified => Self::Stratified,
         }
     }
 }
@@ -106,7 +121,7 @@ struct Sampling {
     /// Dot count (default 10000, draft 2500).
     #[arg(short = 'n', long)]
     points: Option<usize>,
-    /// Serial passes (default 100, draft 12).
+    /// Serial passes (default 500, draft 12).
     #[arg(short = 'i', long)]
     iterations: Option<usize>,
     #[arg(long, default_value_t = 0.70)]
@@ -117,6 +132,10 @@ struct Sampling {
     boundary: Edge,
     #[arg(long, default_value_t = 42)]
     seed: u64,
+    /// Starting positions (default random, draft stratified). Stratified starts
+    /// need fewer passes but leave a square lattice on flat areas.
+    #[arg(long, value_enum)]
+    init: Option<Start>,
     /// Match mean gray by fitting radius, or fit point count if radius is supplied.
     #[arg(long, value_enum, default_value = "fixed")]
     tone: Tone,
@@ -138,6 +157,16 @@ struct Sampling {
     /// Report progress to stderr even when redirected.
     #[arg(long)]
     progress: bool,
+}
+
+impl Sampling {
+    fn start(&self) -> Start {
+        self.init.unwrap_or(if self.draft {
+            Start::Stratified
+        } else {
+            Start::Random
+        })
+    }
 }
 
 #[derive(Subcommand)]

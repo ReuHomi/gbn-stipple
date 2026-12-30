@@ -1,5 +1,5 @@
 use crate::{
-    Edge, Precision, Result, Tone,
+    Edge, Precision, Result, Start, Tone,
     output::{at, save},
 };
 use gbn_stipple::{Distribution, Point, Settings};
@@ -23,6 +23,9 @@ pub struct Project {
     pub iterations: usize,
     pub seed: u64,
     pub boundary: Edge,
+    /// Absent before version 3, when every start was stratified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    init: Option<Start>,
     pub tone: Tone,
     pub radius: f64,
     pub scale: usize,
@@ -32,7 +35,7 @@ pub struct Project {
 }
 
 const UNITS: &str = "working pixels, top-left origin, y down";
-const ALGORITHM: &str = "serial-gbn-0.4";
+const ALGORITHM: &str = "serial-gbn-0.5";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +97,7 @@ impl Project {
         radius: f64,
     ) -> Self {
         Self {
-            version: 2,
+            version: 3,
             mask: photo
                 .mask
                 .as_ref()
@@ -110,6 +113,7 @@ impl Project {
             iterations: settings.iterations,
             seed: settings.seed,
             boundary: opts.boundary,
+            init: Some(opts.start()),
             background: opts.background,
             tone: opts.tone,
             radius,
@@ -133,8 +137,9 @@ impl Project {
         }
         let p: Self = at(path, serde_json::from_reader(BufReader::new(file)))?;
         let known = match p.version {
-            1 => p.algorithm == "serial-gbn-0.3" && p.mask.is_none(),
-            2 => p.algorithm == ALGORITHM,
+            1 => p.algorithm == "serial-gbn-0.3" && p.mask.is_none() && p.init.is_none(),
+            2 => p.algorithm == "serial-gbn-0.4" && p.init.is_none(),
+            3 => p.algorithm == ALGORITHM && p.init.is_some(),
             _ => false,
         };
         if !known || p.units != UNITS {

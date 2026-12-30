@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &field,
         Settings {
             points: 800,
-            iterations: 24,
+            iterations: 500,
             ..Default::default()
         },
     )?;
