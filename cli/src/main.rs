@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod batch;
 mod fabrication;
+mod output;
 mod photo;
 mod png_io;
 mod project;
@@ -10,11 +11,11 @@ mod sample;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use gbn_stipple::{Boundary, Distribution};
 use num_traits::Float;
+use output::{at, note, save, save_json, say};
 use project::Project;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File},
-    io::{BufWriter, Write},
+    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -221,18 +222,15 @@ fn distinct(paths: &[&Path]) -> Result<()> {
     let mut unique = std::collections::HashSet::new();
     for path in paths {
         let absolute = std::path::absolute(path)?;
-        let resolved = if absolute.try_exists()? {
+        let resolved = if at(path, absolute.try_exists())? {
             if !absolute.is_file() {
                 return Err(format!("Expected a file at {}", path.display()).into());
             }
-            absolute.canonicalize()?
+            at(path, absolute.canonicalize())?
         } else {
             let name = absolute.file_name().ok_or("Expected a file path")?;
-            absolute
-                .parent()
-                .ok_or("Missing parent directory")?
-                .canonicalize()?
-                .join(name)
+            let parent = absolute.parent().ok_or("Missing parent directory")?;
+            at(parent, parent.canonicalize())?.join(name)
         };
         if !unique.insert(resolved) {
             return Err("Use distinct input and output paths".into());
@@ -246,10 +244,7 @@ fn mean_gray(gray: &[u8]) -> f64 {
 }
 
 fn svg<T: Float>(d: &Distribution<T>, path: &Path, radius: f64) -> Result<()> {
-    let mut out = BufWriter::new(File::create(path)?);
-    d.svg(&mut out, radius)?;
-    out.flush()?;
-    Ok(())
+    save(path, |out| Ok(d.svg(out, radius)?))
 }
 
 fn raster<T: Float>(d: &Distribution<T>, path: &Path, radius: f64, width: usize) -> Result<f64> {
@@ -269,7 +264,7 @@ fn recover<T: Float>(d: &Distribution<T>, path: &Path, tone: Tone, mean: f64) ->
 
 fn warn_tone(target: f64, actual: f64) {
     if (target - actual).abs() > 8. {
-        eprintln!(
+        note!(
             "Warning: target gray {target:.2}, achieved {actual:.2}. Check clipping, dot overlap and raster resolution."
         );
     }
@@ -313,7 +308,7 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
                 }
                 let job = print.prepare(p, &d, r)?;
                 if let Some(path) = report {
-                    fs::write(path, serde_json::to_vec_pretty(&job.data)?)?;
+                    save_json(path, &job.data)?;
                 }
                 job.validate(print.strict)?;
                 return job.write(&paths.output, ext == "csv", print.ruler);
@@ -329,7 +324,7 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
                             .ok_or("Preview too large")?,
                     };
                     let gray = raster(&d, &paths.output, r, width)?;
-                    println!("Mean gray {gray:.2}");
+                    say!("Mean gray {gray:.2}");
                     if tone.unwrap_or(p.tone) == Tone::Match && radius.is_none() {
                         warn_tone(p.mean_gray, gray);
                     }
@@ -338,7 +333,7 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
                     return Err("Use .svg or .png output. Width and scale only apply to PNG".into());
                 }
             }
-            println!("{} points, radius {r:.6} px", p.points.len());
+            say!("{} points, radius {r:.6} px", p.points.len());
         }
         Action::Reconstruct { paths, tone } => {
             let mode = tone.unwrap_or(p.tone);
@@ -360,8 +355,7 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
             if *spectrum {
                 data["spectrum"] = report::spectral(&d);
             }
-            check_cancel()?;
-            fs::write(&paths.output, serde_json::to_vec_pretty(&data)?)?;
+            save_json(&paths.output, &data)?;
             job.validate(print.strict)?;
         }
         _ => unreachable!(),
@@ -461,11 +455,11 @@ fn main() -> std::process::ExitCode {
             std::process::exit(130);
         }
     }) {
-        eprintln!("Cannot install interrupt handler: {err}");
+        note!("Cannot install interrupt handler: {err}");
         return std::process::ExitCode::FAILURE;
     }
     if let Err(err) = run(cli) {
-        eprintln!("Error: {err}");
+        note!("Error: {err}");
         return if CANCEL.load(Ordering::Relaxed) {
             130.into()
         } else {

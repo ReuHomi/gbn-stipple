@@ -29,7 +29,7 @@ The input limit is 64 megapixels. The decoder also has a 512 MiB allocation budg
 | `sample` | Up to 640 px | 10,000 | 100 | Opt in |
 | `preview` | Up to 320 px | 2,500 | 12 | Off |
 
-Override these defaults with `--max-side`, `--points` and `--iterations`. Use `--max-side 0` for full resolution. The `--draft` switch selects preview size and iteration defaults on the other workflows. A draft has its own coordinates. Save a point file to keep a specific drawing. The optimizer reports progress to a terminal. Use `--progress` to capture it from stderr. Ctrl+C requests cancellation during optimization. A second interrupt exits immediately.
+Override these defaults with `--max-side`, `--points` and `--iterations`. Use `--max-side 0` for full resolution. The `--draft` switch selects preview size and iteration defaults on the other workflows. A draft has its own coordinates. Save a point file to keep a specific drawing. The optimizer reports progress to a terminal. Use `--progress` to capture it from stderr. Ctrl+C requests cancellation. The optimizer stops at the next check, and other stages stop before they replace a file. A second interrupt exits immediately.
 
 ## Reuse a drawing
 
@@ -148,7 +148,7 @@ For a radial spectrum add `--spectrum` to `sample` or `analyze`. The latter acce
 | `--reconstruct` | omitted | Optional grayscale PNG at working resolution. |
 | `--report` | diagnostics.json | Optimization time, parameters, rebuilds, neighbor count and radial power. |
 
-Create output directories before running. Existing files at the output paths are replaced. Use separate paths for every file. For a quick proof, start with a small grayscale image and 20–60 passes. Increase the point count to retain finer features. Reduce the disk radius if the shadows merge.
+Create output directories before running. Existing files at the output paths are replaced only after the new contents are complete. A failed export leaves the earlier file untouched. The CLI writes a temporary `.gbn-*.tmp` file in the output directory, so that directory must be writable. Read-only files are not replaced. Use separate paths for every file. For a quick proof, start with a small grayscale image and 20–60 passes. Increase the point count to retain finer features. Reduce the disk radius if the shadows merge.
 
 ## Rebuild the gallery
 

@@ -14,7 +14,7 @@ For pixel darkness $m_p=255-I_p$ and total darkness $M$, the fixed pixel mass is
 
 For a scalar field, use the supplied nonnegative weight as $m_p$. Dividing all values by the maximum keeps their ratios and bounds the sum. The solver computes a separate kernel for each real value. Grayscale inputs retain the 256-entry lookup table.
 
-A mask removes the mass of cells whose centers cannot fit the requested inset. Seeding then stratifies the cumulative mass of individual cells in row order. Within a selected cell, jitter shrinks toward its center until the position fits. Each subsequent move is accepted only if its destination fits. The [disk test](core/src/mask.rs) computes the squared distance to the nearest point of every excluded unit square in the bounding box. This geometry applies to the working grid. Narrow features can disappear when the grid is reduced or the inset increases.
+A mask removes the mass of cells whose centers cannot fit the requested inset. Seeding then stratifies the cumulative mass of individual cells in row order. Within a selected cell, jitter shrinks toward its center until the position fits. If an edge or a corridor leaves almost no room, the solver tries mirrored jitter and then jitter along one axis. A cell that permits only its exact center can still hold coincident samples. Each subsequent move is accepted only if its destination fits. The [disk test](core/src/mask.rs) computes the squared distance to the nearest point of every excluded unit square in the bounding box. This geometry applies to the working grid. Narrow features can disappear when the grid is reduced or the inset increases.
 
 ## A single move
 

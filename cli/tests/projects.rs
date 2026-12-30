@@ -433,3 +433,88 @@ fn print_example_matches_svg_and_exhaustive_csv_measurements() {
     assert!(min - 1.2 >= 0.25);
     assert!((check["minimum_edge_gap"].as_f64().unwrap() - (min - 1.2)).abs() < 1e-12);
 }
+
+#[test]
+fn failed_exports_keep_existing_files_and_name_the_path() {
+    let c = Case::new("atomic");
+    fs::write(
+        c.0.join("p.json"),
+        include_bytes!("../../assets/dusk.gbn.json"),
+    )
+    .unwrap();
+    fs::write(c.0.join("keep.svg"), "original").unwrap();
+    let rejected = c.command(&["render", "p.json", "--radius", "0", "-o", "keep.svg"]);
+    assert!(!rejected.status.success());
+    assert_eq!(
+        fs::read_to_string(c.0.join("keep.svg")).unwrap(),
+        "original"
+    );
+
+    let mut permissions = fs::metadata(c.0.join("keep.svg")).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(c.0.join("keep.svg"), permissions.clone()).unwrap();
+    let rejected = c.command(&["render", "p.json", "-o", "keep.svg"]);
+    assert!(!rejected.status.success());
+    assert_eq!(
+        fs::read_to_string(c.0.join("keep.svg")).unwrap(),
+        "original"
+    );
+
+    for args in [
+        ["render", "absent.json", "-o", "x.svg"],
+        ["sample", "absent.json", "-o", "x.json"],
+        ["render", "p.json", "-o", "absent.json/x.svg"],
+    ] {
+        let failed = c.command(&args);
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("absent.json"));
+    }
+    // Neither failures nor successful replacements leave temporary files.
+    c.run(&["render", "p.json", "-o", "new.svg"]);
+    c.run(&["render", "p.json", "-o", "new.svg"]);
+    assert_eq!(fs::read_dir(&c.0).unwrap().count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacement_preserves_links_and_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let c = Case::new("links");
+    fs::write(
+        c.0.join("p.json"),
+        include_bytes!("../../assets/dusk.gbn.json"),
+    )
+    .unwrap();
+    let target = c.0.join("target.svg");
+    fs::write(&target, "original").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("target.svg", c.0.join("link.svg")).unwrap();
+    c.run(&["render", "p.json", "-o", "link.svg"]);
+    assert!(c.0.join("link.svg").is_symlink());
+    assert!(fs::read_to_string(&target).unwrap().ends_with("</svg>\n"));
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn closed_stdout_does_not_lose_the_drawing() {
+    let c = Case::new("pipe");
+    fs::write(
+        c.0.join("p.json"),
+        include_bytes!("../../assets/dusk.gbn.json"),
+    )
+    .unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_gbn-stipple-cli"))
+        .current_dir(&c.0)
+        .args(["render", "p.json", "-o", "dots.csv"])
+        .stdout(writer)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let csv = fs::read_to_string(c.0.join("dots.csv")).unwrap();
+    assert_eq!(csv.lines().count(), 4201);
+}

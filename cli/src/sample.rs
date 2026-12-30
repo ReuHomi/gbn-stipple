@@ -129,7 +129,7 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
             if progress {
                 let percent = (moves as f64 * 100. / total.max(1.)) as u32;
                 if last != Some(percent / 10) {
-                    eprintln!("Run {attempt}, {} points, {percent}%", settings.points);
+                    note!("Run {attempt}, {} points, {percent}%", settings.points);
                     last = Some(percent / 10);
                 }
             }
@@ -182,7 +182,7 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
             .count();
         data["outside_mask"] = outside.into();
         if outside > 0 {
-            eprintln!(
+            note!(
                 "Warning: {outside} disks cross the mask. Increase --mask-inset or reduce radius."
             );
         }
@@ -191,7 +191,7 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
     data["tone"] = serde_json::to_value(opts.tone)?;
     data["original"] = photo.original.into();
     if out.spectrum {
-        println!(
+        say!(
             "Low-frequency power {}",
             data["spectrum"]["low_frequency_power"]
         );
@@ -199,7 +199,7 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
     if opts.tone == Tone::Match {
         warn_tone(photo.mean, estimate);
         data["estimated_gray"] = estimate.into();
-        println!(
+        say!(
             "Target gray {:.2}, estimated {estimate:.2}, radius {radius:.6}",
             photo.mean
         );
@@ -231,11 +231,13 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
     }
     data["render_seconds"] = render_start.elapsed().as_secs_f64().into();
     if let Some(path) = out.report {
-        fs::write(path, serde_json::to_vec_pretty(&data)?)?;
+        save_json(&path, &data)?;
     }
-    println!(
+    say!(
         "{} points on {w}x{h} in {elapsed:.3} s, {} rebuilds, {:.2} neighbors per point",
-        settings.points, d.rebuilds, d.average_neighbors
+        settings.points,
+        d.rebuilds,
+        d.average_neighbors
     );
     Ok(())
 }

@@ -55,6 +55,47 @@ impl Mask {
         }
         true
     }
+
+    /// Evaluate fits at every cell center. Sliding counts of excluded cells
+    /// accept a clear bounding box without scanning its area.
+    fn centers(&self, r: f64) -> Vec<bool> {
+        let (w, h) = (self.width, self.height);
+        let mut result = Vec::with_capacity(w * h);
+        let mut columns = vec![0usize; w];
+        let mut before = vec![0usize; w + 1];
+        let mut rows = 0..0;
+        for y in 0..h {
+            let cy = y as f64 + 0.5;
+            if cy < r || cy + r > h as f64 {
+                result.resize(result.len() + w, false);
+                continue;
+            }
+            let (top, bottom) = ((cy - r) as usize, (cy + r).ceil() as usize);
+            while rows.end < bottom {
+                for (n, &allowed) in columns.iter_mut().zip(&self.cells[rows.end * w..]) {
+                    *n += usize::from(!allowed);
+                }
+                rows.end += 1;
+            }
+            while rows.start < top {
+                for (n, &allowed) in columns.iter_mut().zip(&self.cells[rows.start * w..]) {
+                    *n -= usize::from(!allowed);
+                }
+                rows.start += 1;
+            }
+            for x in 0..w {
+                before[x + 1] = before[x] + columns[x];
+            }
+            for x in 0..w {
+                let cx = x as f64 + 0.5;
+                let clear = cx >= r
+                    && cx + r <= w as f64
+                    && before[(cx + r).ceil() as usize] == before[(cx - r) as usize];
+                result.push(clear || self.fits(cx, cy, r));
+            }
+        }
+        result
+    }
 }
 
 impl Density {
@@ -69,12 +110,8 @@ impl Density {
         {
             return Err("Use one matching mask and a nonnegative inset");
         }
-        for i in 0..self.width * self.height {
-            if !mask.fits(
-                (i % self.width) as f64 + 0.5,
-                (i / self.width) as f64 + 0.5,
-                inset,
-            ) {
+        for (i, fits) in mask.centers(inset).into_iter().enumerate() {
+            if !fits {
                 match &mut self.samples {
                     Samples::Gray(v) => v[i] = 0,
                     Samples::Weights(v) => v[i] = 0.,
@@ -89,5 +126,25 @@ impl Density {
         self.mask
             .as_ref()
             .is_none_or(|(m, r)| m.fits(p.x.to_f64().unwrap(), p.y.to_f64().unwrap(), *r))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sliding_counts_match_every_direct_disk_test() {
+        let (w, h) = (37, 29);
+        for modulus in [2, 41, 100_000] {
+            let cells: Vec<_> = (0..w * h).map(|i| (i * i + 7) % modulus != 0).collect();
+            let mask = Mask::new(w, h, &cells).unwrap();
+            for r in [0., 0.3, 0.5, 1., 2.5, 7.25, 14.5, 15., 1e300] {
+                let direct: Vec<_> = (0..w * h)
+                    .map(|i| mask.fits((i % w) as f64 + 0.5, (i / w) as f64 + 0.5, r))
+                    .collect();
+                assert_eq!(mask.centers(r), direct, "modulus {modulus}, radius {r}");
+            }
+        }
     }
 }

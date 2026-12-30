@@ -124,6 +124,8 @@ impl Layout {
             2. * r,
             min_distance.max(self.diameter + min_gap) / self.scale,
         );
+        // Undo the rounding of the radius conversion, as pair_stats does.
+        let r = r * (1. - 16. * f64::EPSILON);
         let closest = min * self.scale;
         let outside_artwork = self
             .points

@@ -37,22 +37,44 @@ impl Density {
                 }
                 let x = (index % self.width) as f64;
                 let y = (index / self.width) as f64;
-                let mut delta = 0.46;
                 let (jx, jy) = (2. * rng.draw() - 1., 2. * rng.draw() - 1.);
-                loop {
-                    let p = Point {
-                        x: scalar(x + 0.5 + jx * delta),
-                        y: scalar(y + 0.5 + jy * delta),
-                    };
-                    if self.permits(p) {
-                        points.push(p);
-                        break;
+                let shrink = |jx: f64, jy: f64, smallest: f64| {
+                    let mut delta = 0.46;
+                    loop {
+                        let p = Point {
+                            x: scalar(x + 0.5 + jx * delta),
+                            y: scalar(y + 0.5 + jy * delta),
+                        };
+                        if self.permits(p) {
+                            return Some(p);
+                        }
+                        if delta == 0. {
+                            return None;
+                        }
+                        delta = if delta < 1e-12 { 0. } else { delta * 0.5 };
+                        if delta < smallest {
+                            return None;
+                        }
                     }
-                    if delta == 0. {
-                        return Err("Mask cannot be represented in this precision");
-                    }
-                    delta = if delta < 1e-12 { 0. } else { delta * 0.5 };
-                }
+                };
+                // An edge or a corridor can block one direction or a whole axis. Try
+                // the others before stacking samples on the cell center, where
+                // coincident points exert no force and cannot separate.
+                let p = [
+                    (jx, jy),
+                    (-jx, jy),
+                    (jx, -jy),
+                    (-jx, -jy),
+                    (0., jy),
+                    (0., -jy),
+                    (jx, 0.),
+                    (-jx, 0.),
+                ]
+                .into_iter()
+                .find_map(|(jx, jy)| shrink(jx, jy, 0.005))
+                .or_else(|| shrink(jx, jy, 0.))
+                .ok_or("Mask cannot be represented in this precision")?;
+                points.push(p);
             }
             return Ok(points);
         }
