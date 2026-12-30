@@ -115,7 +115,7 @@ Each curve has one broad peak near 1.05 cycles per spacing. The mean anisotropy 
 
 ### Against the author's program
 
-Both programs ran from identical starting points at matched kernel widths. [All 30 runs](benchmarks/authors.csv) used f64 except one f32 pair. The tone error compares dots and image after a blur of two nominal spacings, relative to the mean density.
+Both programs ran from identical starting points at matched kernel widths. [All 32 runs](benchmarks/authors.csv) used f64 except one f32 pair. The tone error compares dots and image after a blur of two nominal spacings, relative to the mean density.
 
 | Input | Passes | Program | Time | Tone error | Peak anisotropy |
 |---|---:|---|---:|---:|---:|
@@ -125,7 +125,7 @@ Both programs ran from identical starting points at matched kernel widths. [All 
 | Landscape, 4,200 points | 500 | Ahmed (2024) | 6.00 s | 0.0344 | 1.27 |
 | Landscape, 4,200 points | 3,400 | Ahmed (2024) | 40.65 s | 0.0162 | 1.23 |
 
-GBN Stipple gets a lower tone error from the same number of passes. On images each pass takes five to eight times longer, so the author's program is more accurate for equal time. See the [differences](RESEARCH.md#differences-from-the-authors-program) and the [procedure](GUIDE.md#compare-with-the-authors-program).
+GBN Stipple had the lower tone error in all 14 pairs with equal passes. On images each pass takes about four to eight times longer, so the author's program is more accurate for equal time. See the [differences](RESEARCH.md#differences-from-the-authors-program) and the [procedure](GUIDE.md#compare-with-the-authors-program).
 
 ### How many neighbors?
 
