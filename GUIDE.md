@@ -214,6 +214,32 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Tests cover the signed gradient, isotropy, points expelled into empty areas, local nearest updates, the rebuild threshold, coordinate reproducibility, both domain rules, tone, spectral suppression, invalid inputs and CLI output decoding.
 
+## Compare with the author's program
+
+The [comparison](benchmarks/authors.csv) uses the code that Ahmed publishes with the 2024 paper. This repository does not include it. The archive used here has the SHA-256 checksum `f8944d4ae76d5aefe332c8cad1ff013b131d2c8a8dbb91ec9b7cc38443c96c07`. Building it requires a C++ compiler and the Cairo development files.
+
+```sh
+mkdir -p out/author
+curl -fL https://abdallagafar.com/abdalla/wp-content/uploads/2024/11/serial-agbn.code_.zip -o out/author/code.zip
+sha256sum out/author/code.zip
+unzip out/author/code.zip -d out/author
+g++ -O3 -march=native -o out/author/agbn out/author/code/agbn-serial.cpp -lcairo
+```
+
+The program reads plain PGM files (P2) and has no seed option. Save a start with zero passes and load it in both programs. ImageMagick is one way to convert the input.
+
+```sh
+magick assets/dusk-input.png -compress none out/author/dusk.pgm
+tool=target/release/gbn-stipple-cli
+$tool sample assets/dusk-input.png -n 4200 -i 0 -o out/author/start.json
+cargo run --release --locked --example score -- assets/dusk-input.png --start out/author/start.json > out/author/start.txt
+$tool sample assets/dusk-input.png -n 4200 -i 500 -o out/author/ours.json
+out/author/agbn -F 0 -g 0.98995 -l out/author/start.txt out/author/dusk.pgm 4200 500 out/author/theirs.txt
+cargo run --release --locked --example score -- assets/dusk-input.png out/author/ours.json out/author/theirs.txt
+```
+
+The value 0.98995 matches `--sigma 0.70`. For the f32 run, comment out `#define USE_DOUBLE` in `agbn-serial.cpp` and use `-g 1.18794` with `--precision f32 --sigma 0.84`. The rows named `flat` use uniform gray 128 at 100 × 100 and 200 × 200. Up to four single-threaded processes ran at the same time on the 4-CPU VM. The errors at one and two spacings use the matching blur width. Stray points have no ink within three pixels.
+
 ## Compare neighborhood sizes
 
 ```sh

@@ -111,7 +111,21 @@ Both release runs used **10,000 points × 10,000 passes** on a 200 × 200 unifor
 
 The shaded band covers frequencies through 0.25 cycles per nominal spacing. Independent uniform random points have expected power 1. Both point sets strongly suppress variation in this band. For a nonuniform input, the underlying image also contributes to this measurement.
 
-Each curve has one broad peak near 1.05 cycles per spacing. The mean anisotropy from 0.9 to 1.1 is 1.05 for f32 and 1.12 for f64. These results have not been compared with point sets from the authors' code.
+Each curve has one broad peak near 1.05 cycles per spacing. The mean anisotropy from 0.9 to 1.1 is 1.05 for f32 and 1.12 for f64.
+
+### Against the author's program
+
+Both programs ran from identical starting points at matched kernel widths. [All 30 runs](benchmarks/authors.csv) used f64 except one f32 pair. The tone error compares dots and image after a blur of two nominal spacings, relative to the mean density.
+
+| Input | Passes | Program | Time | Tone error | Peak anisotropy |
+|---|---:|---|---:|---:|---:|
+| Uniform, 10,000 points | 10,000 | GBN Stipple | 186.39 s | 0.0007 | 1.12 |
+| Uniform, 10,000 points | 10,000 | Ahmed (2024) | 230.83 s | 0.0029 | 2.05 |
+| Landscape, 4,200 points | 500 | GBN Stipple | 40.05 s | 0.0208 | 1.03 |
+| Landscape, 4,200 points | 500 | Ahmed (2024) | 6.00 s | 0.0344 | 1.27 |
+| Landscape, 4,200 points | 3,400 | Ahmed (2024) | 40.65 s | 0.0162 | 1.23 |
+
+GBN Stipple gets a lower tone error from the same number of passes. On images each pass takes five to eight times longer, so the author's program is more accurate for equal time. See the [differences](RESEARCH.md#differences-from-the-authors-program) and the [procedure](GUIDE.md#compare-with-the-authors-program).
 
 ### How many neighbors?
 

@@ -10,7 +10,7 @@ The initial samples are independent draws from the joint CDF of the pixel masses
 
 The `stratified` option keeps the start used through version 0.4. [pixels.rs](core/src/pixels.rs) divides the row distribution into strips of prescribed mass, then stratifies the horizontal distribution of each strip. SplitMix64 jitters both coordinates within the central 76% of each stratum. The limited jitter leaves a square lattice in the start, and the serial updates sharpen it on flat areas. Jitter across the full stratum also left anisotropy of 4 to 6 in a separate trial, so the default does not use strata.
 
-A random start holds local surpluses. They can push a point across the edge of the drawing into an empty area. No pixel kernel attracts it there, and its step grows with its isolation. The solver therefore rejects a move if the destination cell and its eight neighbors all have zero mass. The papers do not describe this rule.
+A random start holds local surpluses. They can push a point across the edge of the drawing into an empty area. No pixel kernel attracts it there, and its step grows with its isolation. The solver therefore rejects a move if the destination cell and its eight neighbors all have zero mass. The papers do not describe this rule. The author's program has a similar option, `-Z`, which is off by default.
 
 For pixel darkness $m_p=255-I_p$ and total darkness $M$, the fixed pixel mass is $w_p=-Nm_p/M$. All samples have mass $+1$, so the signed masses sum to zero. We choose the pixel shape $a_p=WHm_p/M$ to track relative density. White pixels contribute nothing. The paper describes the negative kernels and leaves these discretization choices open.
 
@@ -34,6 +34,22 @@ $$
 [optimize.rs](core/src/optimize.rs) accumulates $F_i=-(N/\pi)\nabla E_i$ and moves to $x_i+\eta_iF_i$ before applying the boundary rule. Our step size is $0.10/(\sigma^2a_i^2)$, reduced as needed to limit the move to $0.2d_i$. The scalar step absorbs the constant factor. A zero force leaves the point fixed. A finite-difference test differentiates the signed loss in equation 30 while keeping the shapes fixed.
 
 Each move becomes visible immediately. We rescan the moving point, replace any closer neighbor and rescan any point whose previous nearest moved away. This last case implements step 8 of algorithm 3. Removing it can leave stale shapes even when the moving point has a correct new neighbor.
+
+## Differences from the author's program
+
+The [supplementary program](https://abdallagafar.com/) for Ahmed (2024) settles several choices that the paper leaves open. Its width option `g` equals $\sqrt{2}\sigma$, so its default of 1 corresponds to $\sigma=0.707$ here.
+
+| Choice | Author's program | This implementation |
+|---|---|---|
+| Start | Weighted random | Weighted random |
+| Pixel kernel | Fixed width, 0.5 pixels by default | Width follows the pixel density |
+| Step at unit shape | $0.0625/\sigma^2$, divided by the highest relative density | $0.10/\sigma^2$ |
+| Step scaling | $a_i^{-1/2}$ on the gradient | $a_i^{-2}$ on the gradient |
+| Displacement limit | $0.5d_i$ | $0.2d_i$ |
+| Move outside the image | Rejected | Reflected or clamped |
+| List check | Once per pass | After every move |
+
+The fixed pixel width bounds the pixel search and lets the exponential separate by axis. Density-shaped pixel kernels need a wider search with one exponential per pixel. This probably explains most of the time difference on images. These trials do not isolate the effect of each choice.
 
 ## Support and cost
 
