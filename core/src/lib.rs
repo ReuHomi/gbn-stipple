@@ -20,6 +20,16 @@ pub enum Boundary {
     Reflect,
 }
 
+/// Starting positions before the first pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Initial {
+    /// Independent draws weighted by density. The optimized set stays isotropic.
+    Random,
+    /// Even coverage for short proofs. On flat areas the strata form a square
+    /// lattice that further passes preserve.
+    Stratified,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub points: usize,
@@ -28,16 +38,18 @@ pub struct Settings {
     pub sigma: f64,
     pub seed: u64,
     pub boundary: Boundary,
+    pub initial: Initial,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             points: 10000,
-            iterations: 100,
+            iterations: 500,
             sigma: 0.7,
             seed: 42,
             boundary: Boundary::Reflect,
+            initial: Initial::Random,
         }
     }
 }

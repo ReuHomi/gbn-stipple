@@ -13,12 +13,105 @@ impl Seed {
 }
 
 impl Density {
-    // Stratify the marginal row CDF, then the horizontal CDF of each strip.
     pub(crate) fn seed<T: Float>(
         &self,
         n: usize,
         seed: u64,
+        initial: Initial,
     ) -> Result<Vec<Point<T>>, &'static str> {
+        match initial {
+            Initial::Random => self.random(n, seed),
+            Initial::Stratified => self.stratified(n, seed),
+        }
+    }
+
+    // Draw each point from the joint CDF. Visit the draws in sorted order to scan
+    // the cells once, but keep the random order for the serial passes.
+    fn random<T: Float>(&self, n: usize, seed: u64) -> Result<Vec<Point<T>>, &'static str> {
+        let mut rng = Seed(seed);
+        let draws: Vec<_> = (0..n)
+            .map(|_| {
+                let target = rng.draw() * self.mass;
+                (target, 2. * rng.draw() - 1., 2. * rng.draw() - 1.)
+            })
+            .collect();
+        let mut order: Vec<_> = (0..n).collect();
+        order.sort_unstable_by(|&a, &b| draws[a].0.total_cmp(&draws[b].0).then(a.cmp(&b)));
+        let mut points = vec![
+            Point {
+                x: T::zero(),
+                y: T::zero(),
+            };
+            n
+        ];
+        let mut sum = 0.;
+        let mut cells = (0..self.width * self.height).filter(|&i| self.value(i) > 0.);
+        let mut cell = 0;
+        for i in order {
+            let (target, jx, jy) = draws[i];
+            while sum <= target {
+                // Rounding can leave the total just below the last draws. They
+                // belong to the last cell with positive mass.
+                let Some(next) = cells.next() else { break };
+                cell = next;
+                sum += self.value(cell);
+            }
+            points[i] = self.place(cell, jx, jy, 0.5)?;
+        }
+        Ok(points)
+    }
+
+    // Offset a sample from its cell center by at most reach on each axis. Shrink
+    // the offset until the mask permits the position.
+    fn place<T: Float>(
+        &self,
+        cell: usize,
+        jx: f64,
+        jy: f64,
+        reach: f64,
+    ) -> Result<Point<T>, &'static str> {
+        let x = (cell % self.width) as f64;
+        let y = (cell / self.width) as f64;
+        let shrink = |jx: f64, jy: f64, smallest: f64| {
+            let mut delta = reach;
+            loop {
+                let p = Point {
+                    x: scalar(x + 0.5 + jx * delta),
+                    y: scalar(y + 0.5 + jy * delta),
+                };
+                if self.permits(p) {
+                    return Some(p);
+                }
+                if delta == 0. {
+                    return None;
+                }
+                delta = if delta < 1e-12 { 0. } else { delta * 0.5 };
+                if delta < smallest {
+                    return None;
+                }
+            }
+        };
+        // An edge or a corridor can block one direction or a whole axis. Try
+        // the others before stacking samples on the cell center, where
+        // coincident points exert no force and cannot separate.
+        [
+            (jx, jy),
+            (-jx, jy),
+            (jx, -jy),
+            (-jx, -jy),
+            (0., jy),
+            (0., -jy),
+            (jx, 0.),
+            (-jx, 0.),
+        ]
+        .into_iter()
+        .find_map(|(jx, jy)| shrink(jx, jy, 0.005))
+        .or_else(|| shrink(jx, jy, 0.))
+        .ok_or("Mask cannot be represented in this precision")
+    }
+
+    // Stratify the marginal row CDF, then the horizontal CDF of each strip.
+    fn stratified<T: Float>(&self, n: usize, seed: u64) -> Result<Vec<Point<T>>, &'static str> {
         let mut rng = Seed(seed);
         let mut points = Vec::with_capacity(n);
         // A strip can contain disjoint allowed cells. Sample the joint CDF
@@ -35,46 +128,8 @@ impl Density {
                     }
                     sum += self.value(index);
                 }
-                let x = (index % self.width) as f64;
-                let y = (index / self.width) as f64;
                 let (jx, jy) = (2. * rng.draw() - 1., 2. * rng.draw() - 1.);
-                let shrink = |jx: f64, jy: f64, smallest: f64| {
-                    let mut delta = 0.46;
-                    loop {
-                        let p = Point {
-                            x: scalar(x + 0.5 + jx * delta),
-                            y: scalar(y + 0.5 + jy * delta),
-                        };
-                        if self.permits(p) {
-                            return Some(p);
-                        }
-                        if delta == 0. {
-                            return None;
-                        }
-                        delta = if delta < 1e-12 { 0. } else { delta * 0.5 };
-                        if delta < smallest {
-                            return None;
-                        }
-                    }
-                };
-                // An edge or a corridor can block one direction or a whole axis. Try
-                // the others before stacking samples on the cell center, where
-                // coincident points exert no force and cannot separate.
-                let p = [
-                    (jx, jy),
-                    (-jx, jy),
-                    (jx, -jy),
-                    (-jx, -jy),
-                    (0., jy),
-                    (0., -jy),
-                    (jx, 0.),
-                    (-jx, 0.),
-                ]
-                .into_iter()
-                .find_map(|(jx, jy)| shrink(jx, jy, 0.005))
-                .or_else(|| shrink(jx, jy, 0.))
-                .ok_or("Mask cannot be represented in this precision")?;
-                points.push(p);
+                points.push(self.place(index, jx, jy, 0.46)?);
             }
             return Ok(points);
         }

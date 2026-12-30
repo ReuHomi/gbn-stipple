@@ -10,7 +10,7 @@ Install stable Rust 1.95 or later. Use the repository root as the working direct
 cargo build --release --locked
 mkdir -p out
 target/release/gbn-stipple-cli assets/knot-input.png \
-  --points 4000 --iterations 25 --seed 42 \
+  --points 4000 --iterations 500 --seed 42 \
   --output out/print.svg --preview out/preview.png \
   --reconstruct out/tone.png --report out/run.json
 ```
@@ -25,11 +25,11 @@ The input limit is 64 megapixels. The decoder also has a 512 MiB allocation budg
 
 | Workflow | Longest working side | Points | Passes | Spectrum |
 |---|---:|---:|---:|---|
-| Direct image command | Native | 10,000 | 100 | On by default |
-| `sample` | Up to 640 px | 10,000 | 100 | Opt in |
+| Direct image command | Native | 10,000 | 500 | On by default |
+| `sample` | Up to 640 px | 10,000 | 500 | Opt in |
 | `preview` | Up to 320 px | 2,500 | 12 | Off |
 
-Override these defaults with `--max-side`, `--points` and `--iterations`. Use `--max-side 0` for full resolution. The `--draft` switch selects preview size and iteration defaults on the other workflows. A draft has its own coordinates. Save a point file to keep a specific drawing. The optimizer reports progress to a terminal. Use `--progress` to capture it from stderr. Ctrl+C requests cancellation. The optimizer stops at the next check, and other stages stop before they replace a file. A second interrupt exits immediately.
+Override these defaults with `--max-side`, `--points` and `--iterations`. Use `--max-side 0` for full resolution. The `--draft` switch selects the preview size, iteration count and stratified start on the other workflows. Time grows with the working area and the pass count, so a large photo at native resolution can take hours. Set `--max-side` first. A draft has its own coordinates. Save a point file to keep a specific drawing. The optimizer reports progress to a terminal. Use `--progress` to capture it from stderr. Ctrl+C requests cancellation. The optimizer stops at the next check, and other stages stop before they replace a file. A second interrupt exits immediately.
 
 ## Reuse a drawing
 
@@ -39,7 +39,7 @@ Run from the repository root after the first build. The alias `--out` also works
 mkdir -p out
 tool=target/release/gbn-stipple-cli
 $tool preview assets/dusk-input.png --tone match -o out/draft.png
-$tool sample assets/dusk-input.png -n 4200 -i 20 --tone match -o out/dusk.gbn.json --preview out/dots.png --report out/sample.json
+$tool sample assets/dusk-input.png -n 4200 -i 500 --tone match -o out/dusk.gbn.json --preview out/dots.png --report out/sample.json
 $tool render out/dusk.gbn.json -o out/dots.svg
 $tool render out/dusk.gbn.json --width-px 1920 -o out/wide.png
 $tool render out/dusk.gbn.json --tone fixed -o out/fixed.png
@@ -47,7 +47,7 @@ $tool reconstruct out/dusk.gbn.json -o out/recovered.png
 $tool analyze out/dusk.gbn.json --spectrum -o out/analysis.json
 ```
 
-Version 0.4 writes version 2 JSON and also reads version 1 files from 0.3. Version 2 optionally stores a mask with its inset in working pixels and a byte array. Cell number `y * width + x` uses bit `i % 8` in byte `i / 8`, counting from the least significant bit with `i` equal to that cell number. A set bit permits placement. The mask can reveal the outline of your design. Each project stores ordered coordinate pairs using working pixels from the top left, the working and oriented original dimensions, precision, algorithm version, seed, sigma, boundary, iteration count, background, source mean, tone mode, radius and preview scale. Coordinates and the mean can reveal the image. No source path, original pixels or EXIF data are stored. Keep a copy of the original if you plan to re-optimize. A saved drawing supports rendering, reconstruction and analysis. Continuing an interrupted optimization would also require the density map and solver state.
+Version 0.5 writes version 3 JSON and also reads version 1 and 2 files from 0.3 and 0.4. Version 3 adds the start in `init`. Versions 2 and 3 optionally store a mask with its inset in working pixels and a byte array. Cell number `y * width + x` uses bit `i % 8` in byte `i / 8`, counting from the least significant bit with `i` equal to that cell number. A set bit permits placement. The mask can reveal the outline of your design. Each project stores ordered coordinate pairs using working pixels from the top left, the working and oriented original dimensions, precision, algorithm version, seed, sigma, boundary, iteration count, background, source mean, tone mode, radius and preview scale. Coordinates and the mean can reveal the image. No source path, original pixels or EXIF data are stored. Keep a copy of the original if you plan to re-optimize. A saved drawing supports rendering, reconstruction and analysis. Continuing an interrupted optimization would also require the density map and solver state.
 
 `render` chooses SVG, CSV or PNG by extension. PNG accepts either `--scale` or `--width-px`. The height follows the aspect ratio. The saved radius is the default. Pass an explicit radius to change ink coverage without moving any points. `reconstruct` outputs an 8-bit grayscale PNG at working resolution.
 
@@ -60,7 +60,7 @@ mkdir -p assets/plate out
 cargo run --release --locked --example plate
 tool=target/release/gbn-stipple-cli
 $tool sample assets/plate/source.png --mask assets/plate/mask.png \
-  --mask-inset 1.2 --radius 1 -n 1100 -i 65 \
+  --mask-inset 1.2 --radius 1 -n 1100 -i 65 --init stratified \
   -o out/plate.gbn.json --preview out/preview.png
 $tool render out/plate.gbn.json --width-mm 136 --margin-mm 8 --diameter-mm 1.2 \
   --min-gap-mm 0.25 --ruler --strict --report out/check.json -o out/plate.svg
@@ -97,7 +97,7 @@ Use mm thresholds with `--width-mm` and px thresholds without it. Both minima de
 mkdir -p out/inputs
 cp assets/plate/plate.gbn.json assets/plate/source.png out/inputs/
 target/release/gbn-stipple-cli batch out/inputs -o out/plates \
-  --mask assets/plate/mask.png --mask-inset 1.2 --radius 1 -n 1100 -i 65 \
+  --mask assets/plate/mask.png --mask-inset 1.2 --radius 1 -n 1100 -i 500 \
   --width-mm 136 --margin-mm 8 --diameter-mm 1.2 --min-gap-mm 0.25 --ruler --strict
 ```
 
@@ -136,7 +136,8 @@ For a radial spectrum add `--spectrum` to `sample` or `analyze`. The latter acce
 | Option | Default | Effect |
 |---|---|---|
 | `-n, --points` | 10000 | Number of circles, from 2 to 10 million. Available memory may limit large runs. |
-| `-i, --iterations` | 100 | Serial passes over the points. Use 0 to inspect initialization. |
+| `-i, --iterations` | 500 | Serial passes over the points. Use 0 to inspect initialization. |
+| `--init` | random | Starting positions. Drafts default to stratified. See [starting positions](#starting-positions). |
 | `--sigma` | 0.70 | Kernel width relative to nominal sample spacing, from 0.05 to 4. Larger values visit more neighbors. |
 | `--precision` | f64 | Use f32 for single precision. The spectrum always accumulates in f64. |
 | `--boundary` | reflect | Reflect an overshoot or select clamp to stop at the boundary. |
@@ -148,7 +149,20 @@ For a radial spectrum add `--spectrum` to `sample` or `analyze`. The latter acce
 | `--reconstruct` | omitted | Optional grayscale PNG at working resolution. |
 | `--report` | diagnostics.json | Optimization time, parameters, rebuilds, neighbor count and radial power. |
 
-Create output directories before running. Existing files at the output paths are replaced only after the new contents are complete. A failed export leaves the earlier file untouched. The CLI writes a temporary `.gbn-*.tmp` file in the output directory, so that directory must be writable. Read-only files are not replaced. Use separate paths for every file. For a quick proof, start with a small grayscale image and 20–60 passes. Increase the point count to retain finer features. Reduce the disk radius if the shadows merge.
+Create output directories before running. Existing files at the output paths are replaced only after the new contents are complete. A failed export leaves the earlier file untouched. The CLI writes a temporary `.gbn-*.tmp` file in the output directory, so that directory must be writable. Read-only files are not replaced. Use separate paths for every file. For a quick proof, start with a small grayscale image and `--draft`. Increase the point count to retain finer features. Reduce the disk radius if the shadows merge.
+
+## Starting positions
+
+- **Random** draws independent points weighted by density. The result stays isotropic. Low-frequency noise falls slowly, so use at least 500 passes. The 2022 paper recommends 10,000.
+- **Stratified** jitters a grid with equal mass per cell. Coverage is even after a few passes, which suits previews. On flat areas the grid survives as a square lattice, and more passes do not remove it.
+
+Reproduce the [comparison](benchmarks/initialization.csv) with this command. The last columns average the power and the anisotropy from 0.9 to 1.1 cycles per spacing.
+
+```sh
+cargo run --release --locked -p gbn-stipple --example initial > benchmarks/initialization.csv
+```
+
+Reports with a spectrum include `anisotropy` for each frequency bin. Isotropic sets stay near 1 on a uniform field.
 
 ## Rebuild the gallery
 
@@ -160,7 +174,7 @@ cargo build --release --locked
 for name in knot dusk
 do
   target/release/gbn-stipple-cli "assets/${name}-input.png" \
-    -n 12000 -i 60 --radius 0.65 --precision f64 --sigma 0.7 \
+    -n 12000 -i 500 --radius 0.65 --precision f64 --sigma 0.7 \
     --boundary reflect --seed 42 --scale 4 \
     -o "assets/${name}.svg" --preview "assets/${name}.png" \
     --reconstruct "assets/${name}-reconstruction.png" --report "assets/${name}.json"
@@ -175,7 +189,7 @@ target/release/examples/tone
 taskset -c 0 target/release/examples/pale_pixel
 ```
 
-Both checks use a 192 × 192 field, 1,024 points, six f64 passes, σ = 0.70, seed 42 and reflected boundaries. The [flat-field check](benchmarks/tone.csv) compares a radius of 1.68 with automatically fitted radii. The [pixel scan check](benchmarks/pale-pixel.csv) alternates a single center pixel between 129 and 254 on a background of 128. Discarding warm-up round 0, the median times on the shared VM were 0.447 and 0.427 s. The small timing difference can fluctuate. The deterministic candidate counts were 21,690,673 and 26,640,720. Both runs required one full rebuild.
+Both checks use a 192 × 192 field, 1,024 points, six f64 passes, σ = 0.70, seed 42, stratified starts and reflected boundaries. The [flat-field check](benchmarks/tone.csv) compares a radius of 1.68 with automatically fitted radii. The [pixel scan check](benchmarks/pale-pixel.csv) alternates a single center pixel between 129 and 254 on a background of 128. Discarding warm-up round 0, the median times on the shared VM were 0.447 and 0.427 s. The small timing difference can fluctuate. The deterministic candidate counts were 21,690,673 and 26,640,720. Both runs required one full rebuild.
 
 ## Reproduce the measurements
 
@@ -198,7 +212,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Tests cover the signed gradient, local nearest updates, the rebuild threshold, coordinate reproducibility, both domain rules, tone, spectral suppression, invalid inputs and CLI output decoding.
+Tests cover the signed gradient, isotropy, points expelled into empty areas, local nearest updates, the rebuild threshold, coordinate reproducibility, both domain rules, tone, spectral suppression, invalid inputs and CLI output decoding.
 
 ## Compare neighborhood sizes
 

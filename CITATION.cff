@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "Please cite this implementation together with the two papers listed below."
 title: "GBN Stipple"
 type: software
-version: 0.4.0
+version: 0.5.0
 license: Apache-2.0
 authors:
   - name: ReuHomi

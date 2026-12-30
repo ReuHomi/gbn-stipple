@@ -6,7 +6,11 @@
 
 Use pixel coordinates in the rectangle $[0,W] \times [0,H]$. A pixel at column $c$ and row $r$ has center $(c+1/2,r+1/2)$. Define $u=WH/N$ and $s=\sigma\sqrt{u}$, where the CLI option `--sigma` specifies a width in nominal spacings.
 
-The initial samples come from stratified inverse CDF sampling. [pixels.rs](core/src/pixels.rs) divides the row distribution into strips of prescribed mass, then stratifies the horizontal distribution of each strip. SplitMix64 jitters both coordinates within the central 76% of each stratum. This initialization is an implementation choice.
+The initial samples are independent draws from the joint CDF of the pixel masses, placed uniformly within each selected cell. This matches the weighted random start in figure 11 of Ahmed, Ren and Wonka (2022). SplitMix64 supplies the random numbers.
+
+The `stratified` option keeps the start used through version 0.4. [pixels.rs](core/src/pixels.rs) divides the row distribution into strips of prescribed mass, then stratifies the horizontal distribution of each strip. SplitMix64 jitters both coordinates within the central 76% of each stratum. The limited jitter leaves a square lattice in the start, and the serial updates sharpen it on flat areas. Jitter across the full stratum also left anisotropy of 4 to 6 in a separate trial, so the default does not use strata.
+
+A random start holds local surpluses. They can push a point across the edge of the drawing into an empty area. No pixel kernel attracts it there, and its step grows with its isolation. The solver therefore rejects a move if the destination cell and its eight neighbors all have zero mass. The papers do not describe this rule.
 
 For pixel darkness $m_p=255-I_p$ and total darkness $M$, the fixed pixel mass is $w_p=-Nm_p/M$. All samples have mass $+1$, so the signed masses sum to zero. We choose the pixel shape $a_p=WHm_p/M$ to track relative density. White pixels contribute nothing. The paper describes the negative kernels and leaves these discretization choices open.
 
@@ -14,7 +18,7 @@ For pixel darkness $m_p=255-I_p$ and total darkness $M$, the fixed pixel mass is
 
 For a scalar field, use the supplied nonnegative weight as $m_p$. Dividing all values by the maximum keeps their ratios and bounds the sum. The solver computes a separate kernel for each real value. Grayscale inputs retain the 256-entry lookup table.
 
-A mask removes the mass of cells whose centers cannot fit the requested inset. Seeding then stratifies the cumulative mass of individual cells in row order. Within a selected cell, jitter shrinks toward its center until the position fits. If an edge or a corridor leaves almost no room, the solver tries mirrored jitter and then jitter along one axis. A cell that permits only its exact center can still hold coincident samples. Each subsequent move is accepted only if its destination fits. The [disk test](core/src/mask.rs) computes the squared distance to the nearest point of every excluded unit square in the bounding box. This geometry applies to the working grid. Narrow features can disappear when the grid is reduced or the inset increases.
+A mask removes the mass of cells whose centers cannot fit the requested inset. Random seeding draws from the remaining cells. The stratified option divides their cumulative mass in row order. Within a selected cell, jitter shrinks toward its center until the position fits. If an edge or a corridor leaves almost no room, the solver tries mirrored jitter and then jitter along one axis. A cell that permits only its exact center can still hold coincident samples. Each subsequent move is accepted only if its destination fits. The [disk test](core/src/mask.rs) computes the squared distance to the nearest point of every excluded unit square in the bounding box. This geometry applies to the working grid. Narrow features can disappear when the grid is reduced or the inset increases.
 
 ## A single move
 
@@ -58,3 +62,5 @@ P(k,l)=\frac{1}{N}\left|\sum_j e^{2\pi\mathrm{i}(kx_j/W+ly_j/H)}\right|^2.
 $$
 
 Only one member of each conjugate pair contributes. Frequencies use cycles per nominal spacing. The first bin is centered at $\sqrt{u}/\max(W,H)$. Bin centers are integer multiples of this width, capped at 160 bins and approximately 1.5 cycles per spacing. Low power averages individual modes in bins centered at or below 0.25, with at least one bin. Independent uniform random points have expected power 1. A small value indicates suppressed long-wavelength variation on a uniform field. On an image, the intended shading itself contributes low-frequency power.
+
+Anisotropy is the variance of the power in each annulus divided by its squared mean. Independent random points and isotropic blue noise score about 1 because the power of one point set follows an exponential distribution at each frequency. A lattice concentrates the power in a few directions and scores much higher.

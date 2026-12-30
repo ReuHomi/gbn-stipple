@@ -122,6 +122,18 @@ impl Density {
         self.update_mass()?;
         Ok(self)
     }
+    /// Find density in the cell or one of its eight neighbors. An empty area has
+    /// no attracting kernel, so a point expelled there would drift without limit.
+    pub(crate) fn supports<T: Float>(&self, p: Point<T>) -> bool {
+        let x = p.x.to_usize().unwrap_or(0).min(self.width - 1);
+        let y = p.y.to_usize().unwrap_or(0).min(self.height - 1);
+        let cell = y * self.width + x;
+        self.value(cell) > 0.
+            || (y.saturating_sub(1)..(y + 2).min(self.height)).any(|row| {
+                (x.saturating_sub(1)..(x + 2).min(self.width))
+                    .any(|column| self.value(row * self.width + column) > 0.)
+            })
+    }
     pub(crate) fn permits<T: Float>(&self, p: Point<T>) -> bool {
         self.mask
             .as_ref()

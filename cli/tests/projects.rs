@@ -220,7 +220,8 @@ fn saved_mask_and_strict_export_without_source() {
         "p.json",
     ]);
     let p = c.json("p.json");
-    assert_eq!(p["version"], 2);
+    assert_eq!(p["version"], 3);
+    assert_eq!(p["init"], "random");
     assert_eq!(p["mask"]["bytes"].as_array().unwrap().len(), 30);
     for path in ["source.png", "mask.png"] {
         fs::remove_file(c.0.join(path)).unwrap();
@@ -274,6 +275,14 @@ fn saved_mask_and_strict_export_without_source() {
     assert!(!rejected.status.success());
     assert_eq!(c.json("bad.json")["violating_pairs"], 120);
     assert_eq!(fs::read_to_string(c.0.join("dots.csv")).unwrap(), csv);
+    let mut unlabeled = p.clone();
+    unlabeled.as_object_mut().unwrap().remove("init");
+    fs::write(c.0.join("unlabeled.json"), unlabeled.to_string()).unwrap();
+    assert!(
+        !c.command(&["render", "unlabeled.json", "-o", "bad.svg"])
+            .status
+            .success()
+    );
     let mut invalid = p;
     invalid["points"][0][0] = 12.into();
     fs::write(c.0.join("invalid.json"), invalid.to_string()).unwrap();
@@ -352,15 +361,11 @@ fn batch_is_ordered_skips_mask_and_continues_after_decode_error() {
 #[test]
 fn legacy_drawing_still_renders_and_exports_pixels() {
     let c = Case::new("legacy");
-    fs::write(
-        c.0.join("v1.json"),
-        include_bytes!("../../assets/dusk.gbn.json"),
-    )
-    .unwrap();
+    fs::write(c.0.join("v1.json"), include_bytes!("legacy/v1.gbn.json")).unwrap();
     c.run(&["render", "v1.json", "-o", "legacy.png"]);
     assert_eq!(
         fs::read(c.0.join("legacy.png")).unwrap(),
-        include_bytes!("../../assets/dusk-match.png").as_slice()
+        include_bytes!("legacy/v1.png").as_slice()
     );
     c.run(&["render", "v1.json", "-o", "legacy.csv"]);
     let csv = fs::read_to_string(c.0.join("legacy.csv")).unwrap();
@@ -437,11 +442,7 @@ fn print_example_matches_svg_and_exhaustive_csv_measurements() {
 #[test]
 fn failed_exports_keep_existing_files_and_name_the_path() {
     let c = Case::new("atomic");
-    fs::write(
-        c.0.join("p.json"),
-        include_bytes!("../../assets/dusk.gbn.json"),
-    )
-    .unwrap();
+    fs::write(c.0.join("p.json"), include_bytes!("legacy/v1.gbn.json")).unwrap();
     fs::write(c.0.join("keep.svg"), "original").unwrap();
     let rejected = c.command(&["render", "p.json", "--radius", "0", "-o", "keep.svg"]);
     assert!(!rejected.status.success());
@@ -480,11 +481,7 @@ fn failed_exports_keep_existing_files_and_name_the_path() {
 fn replacement_preserves_links_and_permissions() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let c = Case::new("links");
-    fs::write(
-        c.0.join("p.json"),
-        include_bytes!("../../assets/dusk.gbn.json"),
-    )
-    .unwrap();
+    fs::write(c.0.join("p.json"), include_bytes!("legacy/v1.gbn.json")).unwrap();
     let target = c.0.join("target.svg");
     fs::write(&target, "original").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
@@ -501,11 +498,7 @@ fn replacement_preserves_links_and_permissions() {
 #[test]
 fn closed_stdout_does_not_lose_the_drawing() {
     let c = Case::new("pipe");
-    fs::write(
-        c.0.join("p.json"),
-        include_bytes!("../../assets/dusk.gbn.json"),
-    )
-    .unwrap();
+    fs::write(c.0.join("p.json"), include_bytes!("legacy/v1.gbn.json")).unwrap();
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let status = Command::new(env!("CARGO_BIN_EXE_gbn-stipple-cli"))
@@ -517,4 +510,25 @@ fn closed_stdout_does_not_lose_the_drawing() {
     assert!(status.success());
     let csv = fs::read_to_string(c.0.join("dots.csv")).unwrap();
     assert_eq!(csv.lines().count(), 4201);
+}
+
+#[test]
+fn drafts_use_the_stratified_start_unless_overridden() {
+    let c = Case::new("init");
+    image::GrayImage::from_pixel(24, 24, image::Luma([90]))
+        .save(c.0.join("x.png"))
+        .unwrap();
+    let base = [
+        "sample", "x.png", "-n", "40", "-i", "2", "-o", "p.json", "--report", "r.json",
+    ];
+    for (extra, expected) in [
+        (&[][..], "random"),
+        (&["--draft"], "stratified"),
+        (&["--draft", "--init", "random"], "random"),
+        (&["--init", "stratified"], "stratified"),
+    ] {
+        c.run(&[&base[..], extra].concat());
+        assert_eq!(c.json("p.json")["init"], expected);
+        assert_eq!(c.json("r.json")["init"], expected);
+    }
 }

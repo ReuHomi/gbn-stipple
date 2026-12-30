@@ -1,10 +1,11 @@
 //! Compare two nonuniform fields differing only in the center pixel.
-use gbn_stipple::{Density, Settings, optimize};
+use gbn_stipple::{Density, Initial, Settings, optimize};
 use std::time::Instant;
 fn main() {
     let settings = Settings {
         points: 1024,
         iterations: 6,
+        initial: Initial::Stratified,
         ..Default::default()
     };
     println!("round,center,seconds,pixel_visits,average_neighbors,rebuilds");
