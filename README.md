@@ -2,7 +2,7 @@
 
 **How much shading can you recover from identical black dots?**
 
-GBN Stipple converts photographs and density maps into reusable point sets in pure Rust. Version 0.3 adds JPEG and transparent PNG input, portable drawings, quick previews and mean gray matching. Everything runs locally on the CPU.
+GBN Stipple converts photographs and density maps into reusable point sets in pure Rust. Version 0.4 adds placement masks, linear floating-point input, CSV coordinates, millimeter SVGs, clearance checks and batch processing. Everything runs locally on the CPU.
 
 [![A white sun sets behind five ridges drawn with 12,000 black dots.](assets/dusk.png)](assets/dusk.svg)
 
@@ -70,7 +70,23 @@ $$
 3. **Move one point.** Apply the signed gradient with mutual shape $2a_ia_j/(a_i+a_j)$. Update affected nearest neighbors immediately. Rebuild the k-d tree and lists when any point moves more than half its spacing at the last build.
 4. **Render.** Write equal-radius circles or recompute shapes from the final coordinates and sum their kernels on a pixel grid.
 
-The [research notes](RESEARCH.md) derive the update, explain the step size and describe when local work scales linearly. The [core library](core/src/lib.rs) contains the numerical code. The [CLI](cli/src/main.rs) handles PNGs and reports.
+The [research notes](RESEARCH.md) derive the update, explain the step size and describe when local work scales linearly. The [core library](core/src/lib.rs) contains the numerical code. The [CLI](cli/src/main.rs) handles images, project files, exports and reports.
+
+## 04 · From dots to a printed pattern
+
+[<img src="assets/plate/preview.png" alt="Nine curved petals between two rings of dots" width="430">](assets/plate/plate.svg)
+
+The [mask](assets/plate/mask.png) defines the petals. The [density image](assets/plate/source.png) varies the spacing within them. Each of the **1,100 dots** has a diameter of **1.2 mm**. The closest edges are **0.292 mm** apart, above the requested 0.25 mm. All disks fit inside the mask and the 120 × 120 mm artwork.
+
+```sh
+target/release/gbn-stipple-cli render assets/plate/plate.gbn.json \
+  --width-mm 136 --margin-mm 8 --diameter-mm 1.2 --min-gap-mm 0.25 \
+  --ruler --strict --report check.json -o plate.svg
+```
+
+Print at actual size and measure the 100 mm scale bar. Change the output extension to `.csv` and omit `--ruler` to get the same centers in millimeters.
+
+[Print SVG](assets/plate/plate.svg) · [CSV](assets/plate/points.csv) · [Point file](assets/plate/plate.gbn.json) · [Clearance report](assets/plate/check.json) · [Rebuild this pattern](GUIDE.md#print-and-check-a-pattern) · [Batch processing](GUIDE.md#batch-processing) · [Rust density example](core/examples/density.rs)
 
 ## Single-core benchmarks
 
@@ -109,7 +125,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-The tests compare the analytical gradient with finite differences, check nearest neighbors against exhaustive search after each move, and verify byte-identical coordinates and SVG output for repeated seeds.
+The tests compare the analytical gradient with finite differences, check nearest neighbors against exhaustive search after each move, and verify byte-identical coordinates and SVG output for repeated seeds. The print test compares every SVG circle to its CSV row and independently measures all 604,450 pairs.
 
 ## License
 

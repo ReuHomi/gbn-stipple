@@ -193,3 +193,243 @@ fn rgb_fixed_radius_and_invalid_projects() {
         assert!(!c.0.join("bad.png").exists());
     }
 }
+
+#[test]
+fn saved_mask_and_strict_export_without_source() {
+    let c = Case::new("masked");
+    image::GrayImage::new(40, 24)
+        .save(c.0.join("source.png"))
+        .unwrap();
+    image::GrayImage::from_fn(40, 24, |x, _| image::Luma([if x < 20 { 255 } else { 0 }]))
+        .save(c.0.join("mask.png"))
+        .unwrap();
+    c.run(&[
+        "sample",
+        "source.png",
+        "--mask",
+        "mask.png",
+        "--mask-inset",
+        "1",
+        "--max-side",
+        "20",
+        "-n",
+        "16",
+        "-i",
+        "5",
+        "-o",
+        "p.json",
+    ]);
+    let p = c.json("p.json");
+    assert_eq!(p["version"], 2);
+    assert_eq!(p["mask"]["bytes"].as_array().unwrap().len(), 30);
+    for path in ["source.png", "mask.png"] {
+        fs::remove_file(c.0.join(path)).unwrap();
+    }
+    c.run(&[
+        "render",
+        "p.json",
+        "--width-mm",
+        "120",
+        "--margin-mm",
+        "10",
+        "--diameter-mm",
+        "1",
+        "--report",
+        "check.json",
+        "-o",
+        "dots.csv",
+    ]);
+    assert_eq!(c.json("check.json")["outside_mask"], 0);
+    let csv = fs::read_to_string(c.0.join("dots.csv")).unwrap();
+    assert_eq!(csv.lines().count(), 17);
+    for line in csv.lines().skip(1) {
+        let x = line.split(',').nth(1).unwrap().parse::<f64>().unwrap();
+        assert!((15.0..=55.0).contains(&x));
+    }
+    c.run(&[
+        "analyze",
+        "p.json",
+        "--width-mm",
+        "120",
+        "--margin-mm",
+        "10",
+        "--diameter-mm",
+        "1",
+        "-o",
+        "a.json",
+    ]);
+    assert_eq!(c.json("a.json")["radius"], 0.1);
+    assert_eq!(c.json("a.json")["layout"], c.json("check.json"));
+    let rejected = c.command(&[
+        "render",
+        "p.json",
+        "--strict",
+        "--min-distance-px",
+        "50",
+        "--report",
+        "bad.json",
+        "-o",
+        "dots.csv",
+    ]);
+    assert!(!rejected.status.success());
+    assert_eq!(c.json("bad.json")["violating_pairs"], 120);
+    assert_eq!(fs::read_to_string(c.0.join("dots.csv")).unwrap(), csv);
+    let mut invalid = p;
+    invalid["points"][0][0] = 12.into();
+    fs::write(c.0.join("invalid.json"), invalid.to_string()).unwrap();
+    assert!(
+        !c.command(&["render", "invalid.json", "-o", "bad.svg"])
+            .status
+            .success()
+    );
+    assert!(!c.0.join("bad.svg").exists());
+}
+
+#[test]
+fn batch_is_ordered_skips_mask_and_continues_after_decode_error() {
+    let c = Case::new("batch");
+    let input = c.0.join("in");
+    fs::create_dir(&input).unwrap();
+    for name in ["z.jpeg", "a.png"] {
+        image::GrayImage::new(30, 20)
+            .save(input.join(name))
+            .unwrap();
+    }
+    image::GrayImage::from_pixel(30, 20, image::Luma([255]))
+        .save(input.join("mask.png"))
+        .unwrap();
+    c.run(&[
+        "sample",
+        "in/a.png",
+        "-n",
+        "10",
+        "-i",
+        "1",
+        "-o",
+        "in/c.gbn.json",
+    ]);
+    let args = [
+        "batch",
+        "in",
+        "-o",
+        "out",
+        "--mask",
+        "in/mask.png",
+        "--mask-inset",
+        "1",
+        "-n",
+        "15",
+        "-i",
+        "2",
+        "--width-mm",
+        "150",
+        "--ruler",
+    ];
+    c.run(&args);
+    let manifest = c.json("out/manifest.json");
+    assert_eq!(manifest["failures"], 0);
+    let items = manifest["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (i, name) in ["a.png", "c.gbn.json", "z.jpeg"].into_iter().enumerate() {
+        assert_eq!(items[i]["input"], name);
+        let dir = c.0.join("out").join(name);
+        assert_eq!(items[i]["layout"]["points"], if i == 1 { 10 } else { 15 });
+        assert!(dir.join("dots.svg").is_file() && dir.join("points.csv").is_file());
+        assert_eq!(dir.join("drawing.gbn.json").is_file(), i != 1);
+    }
+    assert!(!c.command(&args).status.success());
+    assert_eq!(c.json("out/manifest.json"), manifest);
+    fs::write(input.join("b.jpg"), b"invalid").unwrap();
+    let mut retry = args;
+    retry[3] = "retry";
+    assert!(!c.command(&retry).status.success());
+    let manifest = c.json("retry/manifest.json");
+    assert_eq!(manifest["failures"], 1);
+    assert_eq!(manifest["items"][1]["ok"], false);
+    assert_eq!(manifest["items"][3]["ok"], true);
+}
+
+#[test]
+fn legacy_drawing_still_renders_and_exports_pixels() {
+    let c = Case::new("legacy");
+    fs::write(
+        c.0.join("v1.json"),
+        include_bytes!("../../assets/dusk.gbn.json"),
+    )
+    .unwrap();
+    c.run(&["render", "v1.json", "-o", "legacy.png"]);
+    assert_eq!(
+        fs::read(c.0.join("legacy.png")).unwrap(),
+        include_bytes!("../../assets/dusk-match.png").as_slice()
+    );
+    c.run(&["render", "v1.json", "-o", "legacy.csv"]);
+    let csv = fs::read_to_string(c.0.join("legacy.csv")).unwrap();
+    assert_eq!(csv.lines().count(), 4201);
+    assert!(csv.starts_with("id,x_px,y_px,diameter_px\n"));
+}
+
+#[test]
+fn print_example_matches_svg_and_exhaustive_csv_measurements() {
+    let c = Case::new("plate");
+    fs::write(
+        c.0.join("plate.gbn.json"),
+        include_bytes!("../../assets/plate/plate.gbn.json"),
+    )
+    .unwrap();
+    let args = [
+        "render",
+        "plate.gbn.json",
+        "--width-mm",
+        "136",
+        "--margin-mm",
+        "8",
+        "--diameter-mm",
+        "1.2",
+        "--min-gap-mm",
+        "0.25",
+        "--strict",
+        "-o",
+        "plate.svg",
+        "--ruler",
+        "--report",
+        "check.json",
+    ];
+    c.run(&args);
+    let mut csv_args = args[..12].to_vec();
+    csv_args.push("points.csv");
+    c.run(&csv_args);
+    let csv = fs::read_to_string(c.0.join("points.csv")).unwrap();
+    let svg = fs::read_to_string(c.0.join("plate.svg")).unwrap();
+    assert_eq!(csv, include_str!("../../assets/plate/points.csv"));
+    assert_eq!(svg, include_str!("../../assets/plate/plate.svg"));
+    let check = c.json("check.json");
+    let saved: serde_json::Value =
+        serde_json::from_str(include_str!("../../assets/plate/check.json")).unwrap();
+    assert_eq!(check, saved);
+    assert_eq!(check["passes"], true);
+    let mut circles = svg.lines().filter(|s| s.starts_with("<circle "));
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    let mut min = f64::INFINITY;
+    for row in csv.lines().skip(1) {
+        let parts: Vec<_> = row.split(',').collect();
+        let [id, x, y, diameter] = parts[..] else {
+            panic!("Malformed CSV")
+        };
+        assert_eq!(id, points.len().to_string());
+        assert_eq!(diameter, "1.2");
+        assert_eq!(
+            circles.next().unwrap(),
+            format!(r#"<circle cx="{x}" cy="{y}" r="0.6"/>"#)
+        );
+        let (x, y) = (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap());
+        assert!((8.6..=127.4).contains(&x) && (8.6..=127.4).contains(&y));
+        for &(u, v) in &points {
+            min = min.min((x - u).hypot(y - v));
+        }
+        points.push((x, y));
+    }
+    assert!(circles.next().is_none());
+    assert_eq!(points.len(), 1100);
+    assert!(min - 1.2 >= 0.25);
+    assert!((check["minimum_edge_gap"].as_f64().unwrap() - (min - 1.2)).abs() < 1e-12);
+}

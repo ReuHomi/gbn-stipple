@@ -27,13 +27,49 @@ pub struct Project {
     pub tone: Tone,
     pub radius: f64,
     pub scale: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask: Option<PackedMask>,
     pub points: Vec<[f64; 2]>,
 }
 
 const UNITS: &str = "working pixels, top-left origin, y down";
-const ALGORITHM: &str = "serial-gbn-0.3";
+const ALGORITHM: &str = "serial-gbn-0.4";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackedMask {
+    inset: f64,
+    bytes: Vec<u8>,
+}
+impl PackedMask {
+    fn new(mask: &gbn_stipple::Mask, inset: f64) -> Self {
+        let mut bytes = vec![0; mask.cells().len().div_ceil(8)];
+        for (i, &v) in mask.cells().iter().enumerate() {
+            if v {
+                bytes[i / 8] |= 1 << (i % 8);
+            }
+        }
+        Self { inset, bytes }
+    }
+}
 
 impl Project {
+    pub fn mask(&self) -> Result<Option<gbn_stipple::Mask>> {
+        let Some(m) = &self.mask else { return Ok(None) };
+        let area = self.width * self.height;
+        if m.bytes.len() != area.div_ceil(8) || !m.inset.is_finite() || m.inset < 0. {
+            return Err("Invalid stored mask".into());
+        }
+        let cells: Vec<_> = (0..area)
+            .map(|i| m.bytes[i / 8] & (1 << (i % 8)) != 0)
+            .collect();
+        Ok(Some(gbn_stipple::Mask::new(
+            self.width,
+            self.height,
+            &cells,
+        )?))
+    }
+
     pub fn distribution<T: Float>(&self) -> Result<Distribution<T>> {
         let points = self
             .points
@@ -59,7 +95,11 @@ impl Project {
         radius: f64,
     ) -> Self {
         Self {
-            version: 1,
+            version: 2,
+            mask: photo
+                .mask
+                .as_ref()
+                .map(|m| PackedMask::new(m, opts.mask_inset.unwrap_or(0.))),
             algorithm: ALGORITHM.into(),
             units: UNITS.into(),
             original: photo.original,
@@ -96,7 +136,12 @@ impl Project {
             return Err("Project exceeds 512 MiB".into());
         }
         let p: Self = serde_json::from_reader(BufReader::new(file))?;
-        if p.version != 1 || p.units != UNITS || p.algorithm != ALGORITHM {
+        let known = match p.version {
+            1 => p.algorithm == "serial-gbn-0.3" && p.mask.is_none(),
+            2 => p.algorithm == ALGORITHM,
+            _ => false,
+        };
+        if !known || p.units != UNITS {
             return Err("Unsupported project version, units or algorithm".into());
         }
         if p.width
@@ -114,6 +159,14 @@ impl Project {
             })
         {
             return Err("Invalid project geometry or settings".into());
+        }
+        if let Some(packed) = &p.mask
+            && let Some(mask) = p.mask()?
+            && p.points
+                .iter()
+                .any(|&[x, y]| !mask.fits(x, y, packed.inset))
+        {
+            return Err("Point violates stored mask".into());
         }
         Ok(p)
     }

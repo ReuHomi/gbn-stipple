@@ -10,6 +10,12 @@ The initial samples come from stratified inverse CDF sampling. [pixels.rs](core/
 
 For pixel darkness $m_p=255-I_p$ and total darkness $M$, the fixed pixel mass is $w_p=-Nm_p/M$. All samples have mass $+1$, so the signed masses sum to zero. We choose the pixel shape $a_p=WHm_p/M$ to track relative density. White pixels contribute nothing. The paper describes the negative kernels and leaves these discretization choices open.
 
+## Linear weights and masks
+
+For a scalar field, use the supplied nonnegative weight as $m_p$. Dividing all values by the maximum keeps their ratios and bounds the sum. The solver computes a separate kernel for each real value. Grayscale inputs retain the 256-entry lookup table.
+
+A mask removes the mass of cells whose centers cannot fit the requested inset. Seeding then stratifies the cumulative mass of individual cells in row order. Within a selected cell, jitter shrinks toward its center until the position fits. Each subsequent move is accepted only if its destination fits. The [disk test](core/src/mask.rs) computes the squared distance to the nearest point of every excluded unit square in the bounding box. This geometry applies to the working grid. Narrow features can disappear when the grid is reduced or the inset increases.
+
 ## A single move
 
 Ahmed (2024), algorithm 2 gives $a_i=u/d_i^2$, where $d_i$ is the Euclidean distance to the closest other sample. We floor the squared distance at $u\epsilon$ for the selected scalar type. Hold the shapes fixed while differentiating.
@@ -31,7 +37,11 @@ Each move becomes visible immediately. We rescan the moving point, replace any c
 
 A second list handles nearest neighbors. If neither point has crossed its rebuild threshold, the previous nearest of point $i$ is still within $2d_i$ using its original spacing. A new nearest must therefore have started within $3\max(d_i,d_j)$. The code retains these candidates and rebuilds both lists immediately if **any** displacement exceeds half its original nearest distance. The initial construction is excluded from the rebuild count. The tests compare all maintained neighbors against exhaustive search after every move.
 
-Under bounded local occupancy, the sample interaction work per pass is linear in the number of points. Tree construction, range queries, and pixel work have separate costs. Densely clustered points and wide kernels can increase those costs. For a uniform image the pixel sum separates by axis. For general images the solver first bounds a search box by the widest nonzero pixel kernel. It then partitions the box into 12 × 12 tiles. Each tile stores the smallest positive darkness value. The corresponding kernel has the widest support on that tile. If the distance to the tile bounds already exceeds this support, the tile contributes nothing. An empty tile always drops out. The implementation merges adjacent surviving spans and scans in row order. A test checks exact equality with exhaustive force accumulation for both precision modes. Pixel visits count candidates after pruning, including zero-weight pixels in retained spans. The separable path counts the two axis scans.
+Under bounded local occupancy, the sample interaction work per pass is linear in the number of points. Tree construction, range queries, and pixel work have separate costs. Densely clustered points and wide kernels can increase those costs. For a uniform image the pixel sum separates by axis. For general images the solver first bounds a search box by the widest nonzero pixel kernel. It then partitions the box into 12 × 12 tiles. Each tile stores the smallest positive pixel shape. The corresponding kernel has the widest support on that tile. If the distance to the tile bounds already exceeds this support, the tile contributes nothing. An empty tile always drops out. The implementation merges adjacent surviving spans and scans in row order. A test checks exact equality with exhaustive force accumulation for both precision modes. Pixel visits count candidates after pruning, including zero-weight pixels in retained spans. The separable path counts the two axis scans.
+
+## Measuring clearances
+
+[Layout](core/src/layout.rs) transforms working coordinates to page coordinates with one uniform scale and translation. Edge clearance equals center distance minus the common diameter. A fresh k-d tree measures the closest pair. When the minimum violates a threshold, a radius search counts every unordered pair below the larger of the required center distance and the diameter plus the required gap. The overlap count uses the diameter alone. Pair comparisons allow a relative tolerance of 16 machine epsilons for tangency. Counting violations can take quadratic time when the threshold covers the whole drawing. Checking the final disks against the mask and artwork uses their exported radius even when sampling used a different inset.
 
 ## Reconstruction and spectral checks
 

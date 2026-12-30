@@ -6,6 +6,7 @@ pub struct Photo {
     pub gray: GrayImage,
     pub original: [u32; 2],
     pub mean: f64,
+    pub mask: Option<gbn_stipple::Mask>,
 }
 
 fn linear(v: u8) -> f64 {
@@ -79,7 +80,28 @@ pub fn load(path: &Path, background: u8, max_side: u32) -> Result<Photo> {
         gray,
         original,
         mean,
+        mask: None,
     })
+}
+
+impl Photo {
+    pub fn apply_mask(&mut self, path: &Path) -> Result<()> {
+        let source = load(path, 0, 0)?;
+        if source.original != self.original {
+            return Err("Mask and source must have equal oriented dimensions".into());
+        }
+        let (w, h) = self.gray.dimensions();
+        let scaled = image::imageops::resize(&source.gray, w, h, FilterType::Nearest);
+        let allowed: Vec<bool> = scaled.iter().map(|&v| v >= 128).collect();
+        for (pixel, &inside) in self.gray.iter_mut().zip(&allowed) {
+            if !inside {
+                *pixel = 255;
+            }
+        }
+        self.mean = crate::mean_gray(&self.gray);
+        self.mask = Some(gbn_stipple::Mask::new(w as usize, h as usize, &allowed)?);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

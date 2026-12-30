@@ -131,7 +131,7 @@ pub fn optimize_with_progress<T: Float>(
     let nominal = scalar::<T>(settings.sigma);
     let sigma = nominal * u.sqrt();
     let inv = scalar::<T>(0.5) / (sigma * sigma);
-    let mut points = image.seed(n, settings.seed);
+    let mut points = image.seed(n, settings.seed)?;
     let mut field = Field::new(image, n, sigma);
     let mut lists = Lists::new(&points, u, nominal);
     let mut rebuilds = 0;
@@ -154,7 +154,7 @@ pub fn optimize_with_progress<T: Float>(
                 x: bound(p.x + rate * f.x, scalar(width as f64), settings.boundary),
                 y: bound(p.y + rate * f.y, scalar(height as f64), settings.boundary),
             };
-            if q != p {
+            if q != p && image.permits(q) {
                 points[i] = q;
                 if lists.moved(&points, i) {
                     lists = Lists::new(&points, u, nominal);

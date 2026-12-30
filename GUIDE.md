@@ -47,9 +47,74 @@ $tool reconstruct out/dusk.gbn.json -o out/recovered.png
 $tool analyze out/dusk.gbn.json --spectrum -o out/analysis.json
 ```
 
-The version 1 JSON format stores ordered coordinate pairs using working pixels from the top left, the working and oriented original dimensions, precision, algorithm version, seed, sigma, boundary, iteration count, background, source mean, tone mode, radius and preview scale. Coordinates and the mean can reveal the image. No source path, original pixels or EXIF data are stored. Keep a copy of the original if you plan to re-optimize. A saved drawing supports rendering, reconstruction and analysis. Continuing an interrupted optimization would also require the density map and solver state.
+Version 0.4 writes version 2 JSON and also reads version 1 files from 0.3. Version 2 optionally stores a mask with its inset in working pixels and a byte array. Cell number `y * width + x` uses bit `i % 8` in byte `i / 8`, counting from the least significant bit with `i` equal to that cell number. A set bit permits placement. The mask can reveal the outline of your design. Each project stores ordered coordinate pairs using working pixels from the top left, the working and oriented original dimensions, precision, algorithm version, seed, sigma, boundary, iteration count, background, source mean, tone mode, radius and preview scale. Coordinates and the mean can reveal the image. No source path, original pixels or EXIF data are stored. Keep a copy of the original if you plan to re-optimize. A saved drawing supports rendering, reconstruction and analysis. Continuing an interrupted optimization would also require the density map and solver state.
 
-`render` chooses SVG or PNG by extension. PNG accepts either `--scale` or `--width-px`. The height follows the aspect ratio. The saved radius is the default. Pass an explicit radius to change ink coverage without moving any points. `reconstruct` outputs an 8-bit grayscale PNG at working resolution.
+`render` chooses SVG, CSV or PNG by extension. PNG accepts either `--scale` or `--width-px`. The height follows the aspect ratio. The saved radius is the default. Pass an explicit radius to change ink coverage without moving any points. `reconstruct` outputs an 8-bit grayscale PNG at working resolution.
+
+## Print and check a pattern
+
+Try the [included project](assets/plate/plate.gbn.json) or rebuild it from the generated image and mask. The first two commands below recreate the inputs under `assets/plate`. Subsequent commands write to `out`.
+
+```sh
+mkdir -p assets/plate out
+cargo run --release --locked --example plate
+tool=target/release/gbn-stipple-cli
+$tool sample assets/plate/source.png --mask assets/plate/mask.png \
+  --mask-inset 1.2 --radius 1 -n 1100 -i 65 \
+  -o out/plate.gbn.json --preview out/preview.png
+$tool render out/plate.gbn.json --width-mm 136 --margin-mm 8 --diameter-mm 1.2 \
+  --min-gap-mm 0.25 --ruler --strict --report out/check.json -o out/plate.svg
+$tool render out/plate.gbn.json --width-mm 136 --margin-mm 8 --diameter-mm 1.2 \
+  --min-gap-mm 0.25 --strict -o out/points.csv
+$tool analyze out/plate.gbn.json --width-mm 136 --margin-mm 8 --diameter-mm 1.2 \
+  --min-gap-mm 0.25 --ruler --strict -o out/analysis.json
+```
+
+**Placement.** Use a white-on-black mask the same size as the oriented input. Transparent pixels are composited over black. The mask is resized by nearest neighbor to the working grid. Gray codes of 128 or more permit placement. Masked tone matching uses the mean of the working image with forbidden cells painted white. The mask constrains initial points and every accepted move. A default inset of zero constrains centers only. To keep whole disks inside, set `--mask-inset` to at least the final radius in working pixels. The inset also applies to the outer image edges. Small permitted regions can disappear.
+
+**Scale.** The page width includes the left and right margins. Subtract twice the margin and divide by the working width to get millimeters per pixel. The drawing keeps its aspect ratio. Here, (136 − 16) / 200 gives 0.6 mm per pixel. A 1.2 mm diameter therefore needs a radius of 1 working pixel. This example reserves 1.2 pixels for extra clearance. Without `--diameter-mm`, the saved or chosen radius scales with the artwork. On `render`, choose only one of `--diameter-mm`, `--radius` and `--tone`.
+
+**Printing.** The artwork measures 120 × 120 mm. The equal 8 mm margins make a 136 mm square. The optional `--ruler` adds a 12 mm footer, for a 136 × 148 mm SVG. The ruler needs at least 100 mm of usable width. Print at 100% with page fitting disabled and measure the distance between the two end ticks. Check your printer's tolerances and ink spread separately.
+
+**Coordinates.** CSV has one row per point in project order, starting at ID 0. The header is `id,x_mm,y_mm,diameter_mm` with `--width-mm` or `id,x_px,y_px,diameter_px` without it. Both formats place the origin at the top left, with x increasing right and y increasing down. Page coordinates include the margins. The footer leaves the coordinates unchanged. The SVG clips circles to the artwork rectangle. CSV retains complete circles. Use the clearance check to detect disks crossing the mask or rectangle.
+
+**Clearance.** Add `--report` to SVG or CSV export, or inspect `layout` in the JSON from `analyze`. Both operations use the final diameter. The example's [report](assets/plate/check.json) gives 1.4924 mm between the nearest centers and 0.2924 mm between their edges.
+
+| Option or field | Meaning |
+|---|---|
+| `--min-distance-mm`, `--min-distance-px` | Minimum distance between centers. |
+| `--min-gap-mm`, `--min-gap-px` | Minimum distance between disk edges. A negative measured gap means overlap. |
+| `overlapping_pairs` | Number of distinct pairs whose interiors overlap. Tangency is allowed. |
+| `violating_pairs` | Number of distinct pairs that overlap or fail either minimum. Each pair counts once. |
+| `outside_artwork`, `outside_mask` | Counts of disks extending beyond the drawing rectangle or saved mask. A disk can contribute to both. |
+| `--strict` | Return an error on any violation. A requested report is saved before rejection. Existing drawing output stays untouched. |
+
+Use mm thresholds with `--width-mm` and px thresholds without it. Both minima default to zero. Checks leave point positions unchanged. To correct violations, reduce the diameter, increase the page width at a fixed diameter, or resample with fewer points and adequate inset.
+
+## Batch processing
+
+```sh
+mkdir -p out/inputs
+cp assets/plate/plate.gbn.json assets/plate/source.png out/inputs/
+target/release/gbn-stipple-cli batch out/inputs -o out/plates \
+  --mask assets/plate/mask.png --mask-inset 1.2 --radius 1 -n 1100 -i 65 \
+  --width-mm 136 --margin-mm 8 --diameter-mm 1.2 --min-gap-mm 0.25 --ruler --strict
+```
+
+Use a new or empty destination. The CLI processes regular JPEG, PNG and `*.gbn.json` files in filename order, one at a time, skipping subdirectories, symbolic links and the selected mask. Sampling options and the shared mask apply only to images. Saved projects reuse their points and stored masks. Layout options apply to both.
+
+Each input gets a directory named after the full filename. Images produce `drawing.gbn.json` and `sampling.json`. The layout stage writes `layout.json` and accepted drawings receive `dots.svg` and `points.csv`. A failed input leaves an error in `manifest.json` and processing continues. Any failure gives the batch a nonzero exit status. Without `--strict`, clearance warnings appear in the report and the CLI still writes drawings.
+
+## Linear density arrays
+
+Use [the Rust example](core/examples/density.rs) to sample a scalar field without image decoding.
+
+```sh
+mkdir -p out
+cargo run --release --locked --example density > out/weights.csv
+```
+
+`Density::from_weights(width, height, &values)` takes a row-major array of finite nonnegative f32 or f64 values with positive total mass. Higher weights attract more points. The API skips gamma conversion, inversion and 8-bit quantization. Zero weight removes attraction. Use `Density::with_mask` with a boolean `Mask` to exclude cells from placement. After optimization, `Distribution::points()` exposes the working coordinates. Use `Layout::new` for a common transform across `check`, `csv` and `svg`.
 
 ## Tone controls
 
@@ -62,7 +127,7 @@ The program warns when the measured mean misses the target by more than eight gr
 
 ## Diagnostics
 
-`sample --report out/run.json` records the input and working dimensions, target gray, chosen radius, number of attempts, pixel visits and separate timings for decoding, optimization, calibration, analysis and output. Optimization time sums all attempts. Rebuilds and visits describe the chosen placement. With `--preview`, the report includes the measured preview mean and the mean absolute error of corresponding regional means on an 8 × 8 grid. The regional reference is the working image. The overall target comes from the input before resizing.
+`sample --report out/run.json` records the input and working dimensions, target gray, chosen radius, number of attempts, pixel visits and separate timings for decoding, optimization, calibration, analysis and output. Optimization time sums all attempts. Rebuilds and visits describe the chosen placement. With `--preview`, the report includes the measured preview mean and the mean absolute error of corresponding regional means on an 8 × 8 grid. The regional reference is the working image. Without a mask, the overall target comes from the input before resizing.
 
 For a radial spectrum add `--spectrum` to `sample` or `analyze`. The latter accepts a saved file. Use a uniform field to measure sampling quality. Image content contributes to low frequencies on real photos.
 

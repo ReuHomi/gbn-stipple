@@ -174,6 +174,33 @@ impl<T: Float> Lists<T> {
     }
 }
 
+/// Return minimum center distance and counts of unordered pairs strictly below
+/// two radii. A single range search per point handles both thresholds.
+pub(crate) fn pair_stats(points: &[Point<f64>], diameter: f64, limit: f64) -> (f64, u64, u64) {
+    let (tree, nearest) = tree_and_shapes(points, 1.);
+    let closest = nearest
+        .iter()
+        .map(|n| n.d2)
+        .fold(f64::INFINITY, f64::min)
+        .sqrt();
+    let mut overlaps = 0;
+    let mut violations = 0;
+    let below = |distance: f64, threshold: f64| distance < threshold * (1. - 16. * f64::EPSILON);
+    if below(closest, limit) {
+        for (i, &p) in points.iter().enumerate() {
+            let mut r2 = limit * limit;
+            tree.visit(&tree.ids, p, true, &mut r2, &mut |j, d, _| {
+                if i < j {
+                    let distance = d.sqrt();
+                    overlaps += u64::from(below(distance, diameter));
+                    violations += u64::from(below(distance, limit));
+                }
+            });
+        }
+    }
+    (closest, overlaps, violations)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,7 +216,7 @@ mod tests {
     #[test]
     fn local_updates_match_full_search_after_every_move() {
         let map = Density::new(12, 8, &[120; 96]).unwrap();
-        let mut p = map.seed::<f64>(48, 221);
+        let mut p = map.seed::<f64>(48, 221).unwrap();
         let mut lists = Lists::new(&p, 2., 0.7);
         for k in 0..500 {
             let i = k % p.len();

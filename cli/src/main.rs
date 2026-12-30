@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod batch;
+mod fabrication;
 mod photo;
 mod png_io;
 mod project;
@@ -92,8 +94,14 @@ struct Direct {
     options: Sampling,
 }
 
-#[derive(Args)]
+#[derive(Clone, Args)]
 struct Sampling {
+    /// White permits placement. Supply a mask with the oriented source dimensions.
+    #[arg(long)]
+    mask: Option<PathBuf>,
+    /// Keep centers this far inside the mask, in working pixels.
+    #[arg(long, requires = "mask")]
+    mask_inset: Option<f64>,
     /// Dot count (default 10000, draft 2500).
     #[arg(short = 'n', long)]
     points: Option<usize>,
@@ -156,7 +164,17 @@ enum Action {
         #[command(flatten)]
         options: Sampling,
     },
-    /// Draw an existing point set as SVG or PNG.
+    /// Process all JPEG, PNG and .gbn.json files in a directory.
+    Batch {
+        input: PathBuf,
+        #[arg(short, long, alias = "out")]
+        output: PathBuf,
+        #[command(flatten)]
+        options: Sampling,
+        #[command(flatten)]
+        print: fabrication::Print,
+    },
+    /// Export an existing point set as SVG, CSV or PNG.
     Render {
         #[command(flatten)]
         paths: Paths,
@@ -166,6 +184,11 @@ enum Action {
         tone: Option<Tone>,
         #[arg(long, conflicts_with = "scale")]
         width_px: Option<usize>,
+        #[command(flatten)]
+        print: fabrication::Print,
+        /// Write clearance and geometry measurements alongside the drawing.
+        #[arg(long)]
+        report: Option<PathBuf>,
         #[arg(long)]
         scale: Option<usize>,
     },
@@ -178,6 +201,8 @@ enum Action {
     },
     /// Inspect a point file, optionally computing its radial power spectrum.
     Analyze {
+        #[command(flatten)]
+        print: fabrication::Print,
         #[command(flatten)]
         paths: Paths,
         #[arg(long)]
@@ -258,6 +283,8 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
             radius,
             tone,
             width_px,
+            print,
+            report,
             scale,
         } => {
             let r = match tone {
@@ -271,14 +298,27 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
                 }
                 None => radius.unwrap_or(p.radius),
             };
-            match paths
+            let ext = paths
                 .output
                 .extension()
-                .and_then(|x| x.to_str())
+                .and_then(|v| v.to_str())
                 .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str()
-            {
+                .to_ascii_lowercase();
+            if ext == "csv" || print.enabled() || report.is_some() {
+                if width_px.is_some() || scale.is_some() || !matches!(ext.as_str(), "svg" | "csv") {
+                    return Err("Use SVG or CSV for layout options. Pixel width and scale only apply to PNG".into());
+                }
+                if print.diameter_mm.is_some() && (radius.is_some() || tone.is_some()) {
+                    return Err("Specify just one of diameter, radius or tone".into());
+                }
+                let job = print.prepare(p, &d, r)?;
+                if let Some(path) = report {
+                    fs::write(path, serde_json::to_vec_pretty(&job.data)?)?;
+                }
+                job.validate(print.strict)?;
+                return job.write(&paths.output, ext == "csv", print.ruler);
+            }
+            match ext.as_str() {
                 "svg" if width_px.is_none() && scale.is_none() => svg(&d, &paths.output, r)?,
                 "png" => {
                     let width = match width_px {
@@ -307,14 +347,22 @@ fn reuse<T: Float>(p: &Project, action: &Action) -> Result<()> {
                 warn_tone(p.mean_gray, actual);
             }
         }
-        Action::Analyze { paths, spectrum } => {
+        Action::Analyze {
+            paths,
+            spectrum,
+            print,
+        } => {
+            let job = print.prepare(p, &d, p.radius)?;
+            let radius = job.working_radius();
             let mut data = serde_json::json!({"width":p.width,"height":p.height,"points":p.points.len(),"precision":p.precision,
-                "sigma":p.sigma,"seed":p.seed,"radius":p.radius,"target_gray":p.mean_gray,"estimated_gray":d.estimate_gray(p.radius)?});
+                "sigma":p.sigma,"seed":p.seed,"radius":radius,"target_gray":p.mean_gray,"estimated_gray":d.estimate_gray(radius)?});
+            data["layout"] = job.data.clone();
             if *spectrum {
                 data["spectrum"] = report::spectral(&d);
             }
             check_cancel()?;
             fs::write(&paths.output, serde_json::to_vec_pretty(&data)?)?;
+            job.validate(print.strict)?;
         }
         _ => unreachable!(),
     }
@@ -376,6 +424,12 @@ fn run(cli: Cli) -> Result<()> {
                 },
             )
         }
+        Some(Action::Batch {
+            input,
+            output,
+            options,
+            print,
+        }) => batch::run(&input, &output, &options, &print),
         Some(action) => {
             let paths = match &action {
                 Action::Analyze { paths, .. }
@@ -383,7 +437,14 @@ fn run(cli: Cli) -> Result<()> {
                 | Action::Reconstruct { paths, .. } => paths,
                 _ => unreachable!(),
             };
-            distinct(&[&paths.input, &paths.output])?;
+            let mut files = vec![paths.input.as_path(), paths.output.as_path()];
+            if let Action::Render {
+                report: Some(path), ..
+            } = &action
+            {
+                files.push(path);
+            }
+            distinct(&files)?;
             let p = Project::load(&paths.input)?;
             match p.precision {
                 Precision::F32 => reuse::<f32>(&p, &action),

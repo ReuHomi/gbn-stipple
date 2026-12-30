@@ -1,0 +1,21 @@
+{
+  "artwork_height": 120.0,
+  "artwork_width": 120.0,
+  "diameter": 1.2,
+  "height": 148.0,
+  "margin": 8.0,
+  "minimum_center_distance": 1.492435207998945,
+  "minimum_edge_gap": 0.29243520799894496,
+  "outside_artwork": 0,
+  "outside_mask": 0,
+  "overlapping_pairs": 0,
+  "passes": true,
+  "points": 1100,
+  "required_center_distance": 0.0,
+  "required_edge_gap": 0.25,
+  "ruler": true,
+  "unit": "mm",
+  "units_per_pixel": 0.6,
+  "violating_pairs": 0,
+  "width": 136.0
+}

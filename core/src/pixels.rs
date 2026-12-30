@@ -14,12 +14,54 @@ impl Seed {
 
 impl Density {
     // Stratify the marginal row CDF, then the horizontal CDF of each strip.
-    pub(crate) fn seed<T: Float>(&self, n: usize, seed: u64) -> Vec<Point<T>> {
+    pub(crate) fn seed<T: Float>(
+        &self,
+        n: usize,
+        seed: u64,
+    ) -> Result<Vec<Point<T>>, &'static str> {
         let mut rng = Seed(seed);
         let mut points = Vec::with_capacity(n);
-        let mut rows = vec![0u64];
-        for row in self.ink.chunks_exact(self.width) {
-            rows.push(rows.last().unwrap() + row.iter().map(|&v| u64::from(v)).sum::<u64>());
+        // A strip can contain disjoint allowed cells. Sample the joint CDF
+        // directly so a valid column in one row cannot escape into another row.
+        if self.mask.is_some() {
+            let mut index = 0;
+            let mut sum = self.value(0);
+            for i in 0..n {
+                let target = (i as f64 + 0.12 + 0.76 * rng.draw()) * self.mass / n as f64;
+                while sum <= target {
+                    index += 1;
+                    if index >= self.width * self.height {
+                        return Err("Insufficient density precision");
+                    }
+                    sum += self.value(index);
+                }
+                let x = (index % self.width) as f64;
+                let y = (index / self.width) as f64;
+                let mut delta = 0.46;
+                let (jx, jy) = (2. * rng.draw() - 1., 2. * rng.draw() - 1.);
+                loop {
+                    let p = Point {
+                        x: scalar(x + 0.5 + jx * delta),
+                        y: scalar(y + 0.5 + jy * delta),
+                    };
+                    if self.permits(p) {
+                        points.push(p);
+                        break;
+                    }
+                    if delta == 0. {
+                        return Err("Mask cannot be represented in this precision");
+                    }
+                    delta = if delta < 1e-12 { 0. } else { delta * 0.5 };
+                }
+            }
+            return Ok(points);
+        }
+        let mut rows = vec![0.];
+        for y in 0..self.height {
+            let mass = (0..self.width)
+                .map(|x| self.value(y * self.width + x))
+                .sum::<f64>();
+            rows.push(rows.last().unwrap() + mass);
         }
         let bands = ((n as f64 * self.height as f64 / self.width as f64)
             .sqrt()
@@ -29,19 +71,19 @@ impl Density {
         for band in 0..bands {
             let start = band * n / bands;
             let end = (band + 1) * n / bands;
-            let lo = start as f64 * self.mass as f64 / n as f64;
-            let hi = end as f64 * self.mass as f64 / n as f64;
-            let top = rows.partition_point(|&v| v as f64 <= lo) - 1;
-            let bottom = rows.partition_point(|&v| (v as f64) < hi).min(self.height);
+            let lo = start as f64 * self.mass / n as f64;
+            let hi = end as f64 * self.mass / n as f64;
+            let top = rows.partition_point(|&v| v <= lo) - 1;
+            let bottom = rows.partition_point(|&v| v < hi).min(self.height);
             columns.fill(0.);
             for y in top..bottom {
                 let total = rows[y + 1] - rows[y];
-                if total == 0 {
+                if total == 0. {
                     continue;
                 }
-                let frac = (hi.min(rows[y + 1] as f64) - lo.max(rows[y] as f64)) / total as f64;
+                let frac = (hi.min(rows[y + 1]) - lo.max(rows[y])) / total;
                 for (x, c) in columns[1..].iter_mut().enumerate() {
-                    *c += frac * self.ink[y * self.width + x] as f64;
+                    *c += frac * self.value(y * self.width + x);
                 }
             }
             for x in 0..self.width {
@@ -49,8 +91,8 @@ impl Density {
             }
             for i in start..end {
                 let my = lo + (hi - lo) * (0.12 + 0.76 * rng.draw());
-                let y = rows.partition_point(|&v| v as f64 <= my) - 1;
-                let fy = (my - rows[y] as f64) / (rows[y + 1] - rows[y]) as f64;
+                let y = rows.partition_point(|&v| v <= my) - 1;
+                let fy = (my - rows[y]) / (rows[y + 1] - rows[y]);
                 let mx = columns[self.width] * ((i - start) as f64 + 0.12 + 0.76 * rng.draw())
                     / (end - start) as f64;
                 let x = columns.partition_point(|&v| v <= mx) - 1;
@@ -61,7 +103,7 @@ impl Density {
                 });
             }
         }
-        points
+        Ok(points)
     }
 }
 
@@ -77,16 +119,29 @@ struct Pixel<T> {
     a: T,
 }
 
+enum Kernels<'a, T> {
+    Palette(&'a [u8], Box<[Pixel<T>; 256]>),
+    Linear(Vec<Pixel<T>>),
+}
+impl<T: Copy> Kernels<'_, T> {
+    fn get(&self, i: usize) -> Pixel<T> {
+        match self {
+            Self::Palette(v, p) => p[v[i] as usize],
+            Self::Linear(v) => v[i],
+        }
+    }
+}
+
 const TILE: usize = 12;
 pub(crate) struct Field<'a, T> {
-    ink: &'a [u8],
+    kernels: Kernels<'a, T>,
     // Minimum nonzero ink gives the widest kernel in each tile.
-    minima: Vec<u8>,
+    minima: Vec<T>,
     spans: Vec<std::ops::Range<usize>>,
     pub visits: u64,
     w: usize,
     h: usize,
-    pixels: [Pixel<T>; 256],
+
     uniform: bool,
     widest: T,
     inv: T,
@@ -97,31 +152,43 @@ impl<'a, T: Float> Field<'a, T> {
     pub fn new(image: &'a Density, n: usize, sigma: T) -> Self {
         let w = image.width;
         let h = image.height;
-        let scale = n as f64 / image.mass as f64;
-        let pixels = std::array::from_fn(|ink| Pixel {
-            weight: scalar(ink as f64 * scale),
-            a: scalar(ink as f64 * (w * h) as f64 / image.mass as f64),
-        });
+        let scale = n as f64 / image.mass;
+        let pixel = |ink: f64| Pixel {
+            weight: scalar::<T>(ink * scale),
+            a: if ink == 0. {
+                T::zero()
+            } else {
+                scalar::<T>(ink * (w * h) as f64 / image.mass).max(T::min_positive_value())
+            },
+        };
+        let kernels = match &image.samples {
+            Samples::Gray(v) => {
+                Kernels::Palette(v, Box::new(std::array::from_fn(|i| pixel(i as f64))))
+            }
+            Samples::Weights(v) => Kernels::Linear(v.iter().copied().map(pixel).collect()),
+        };
         let cols = w.div_ceil(TILE);
-        let mut minima = vec![0; cols * h.div_ceil(TILE)];
-        for (y, row) in image.ink.chunks_exact(w).enumerate() {
-            for (x, &v) in row.iter().enumerate() {
-                let slot = &mut minima[(y / TILE) * cols + x / TILE];
-                if v > 0 && (*slot == 0 || v < *slot) {
-                    *slot = v;
+        let mut minima = vec![T::infinity(); cols * h.div_ceil(TILE)];
+        let mut uniform = true;
+        for y in 0..h {
+            for x in 0..w {
+                let a = kernels.get(y * w + x).a;
+                uniform &= a == kernels.get(0).a;
+                if a > T::zero() {
+                    let m = &mut minima[y / TILE * cols + x / TILE];
+                    *m = m.min(a);
                 }
             }
         }
-        let widest = pixels[*minima.iter().filter(|&&v| v > 0).min().unwrap() as usize].a;
+        let widest = minima.iter().copied().fold(T::infinity(), T::min);
         Self {
-            ink: &image.ink,
+            kernels,
             minima,
             spans: Vec::new(),
             visits: 0,
             w,
             h,
-            pixels,
-            uniform: image.ink.iter().all(|&v| v == image.ink[0]),
+            uniform,
             widest,
             inv: scalar::<T>(0.5) / (sigma * sigma),
             radius: cutoff::<T>() * sigma,
@@ -149,7 +216,7 @@ impl<'a, T: Float> Field<'a, T> {
             let (sx, mx) = Self::axis(p.x, self.w, r, min_b * self.inv);
             let (sy, my) = Self::axis(p.y, self.h, r, min_b * self.inv);
             self.visits += (span(p.x, r, self.w).len() + span(p.y, r, self.h).len()) as u64;
-            let s = -self.pixels[self.ink[0] as usize].weight * min_b * min_b;
+            let s = -self.kernels.get(0).weight * min_b * min_b;
             return Point {
                 x: s * mx * sy,
                 y: s * my * sx,
@@ -170,13 +237,13 @@ impl<'a, T: Float> Field<'a, T> {
             self.spans.clear();
             for tx in xs.start / TILE..xs.end.div_ceil(TILE) {
                 let min = self.minima[ty * cols + tx];
-                if min == 0 {
+                if min.is_infinite() {
                     continue;
                 }
                 let x0 = (tx * TILE).max(xs.start);
                 let x1 = ((tx + 1) * TILE).min(xs.end);
                 let dx = p.x - p.x.clamp(scalar(x0 as f64), scalar(x1 as f64));
-                let q = self.pixels[min as usize].a;
+                let q = min;
                 let b = two * a * q / (a + q);
                 // The box contains every pixel center. Keep a small margin for rounding.
                 if b * (dx * dx + dy * dy) > limit * (T::one() + scalar::<T>(8.) * T::epsilon()) {
@@ -196,7 +263,7 @@ impl<'a, T: Float> Field<'a, T> {
                 for range in &self.spans {
                     self.visits += range.len() as u64;
                     for x in range.clone() {
-                        let q = self.pixels[self.ink[y * self.w + x] as usize];
+                        let q = self.kernels.get(y * self.w + x);
                         if q.weight == T::zero() {
                             continue;
                         }
@@ -243,7 +310,7 @@ mod tests {
             };
             for y in 0..h {
                 for x in 0..w {
-                    let q = field.pixels[map.ink[y * w + x] as usize];
+                    let q = field.kernels.get(y * w + x);
                     if q.weight == T::zero() {
                         continue;
                     }

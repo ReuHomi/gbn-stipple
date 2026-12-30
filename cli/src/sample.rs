@@ -26,6 +26,7 @@ pub fn run(input: &Path, opts: Sampling, out: Outputs) -> Result<()> {
         .flatten()
         .map(PathBuf::as_path),
     );
+    paths.extend(opts.mask.as_deref());
     distinct(&paths)?;
     if opts.scale == 0 || opts.radius.is_some_and(|v| !v.is_finite() || v <= 0.) {
         return Err("Scale and radius must be positive and finite".into());
@@ -41,7 +42,10 @@ pub fn run(input: &Path, opts: Sampling, out: Outputs) -> Result<()> {
     } else {
         640
     });
-    let photo = photo::load(input, opts.background, max_side)?;
+    let mut photo = photo::load(input, opts.background, max_side)?;
+    if let Some(path) = &opts.mask {
+        photo.apply_mask(path)?;
+    }
     let decode = start.elapsed().as_secs_f64();
     match opts.precision {
         Precision::F32 => process::<f32>(photo, opts, out, decode),
@@ -87,7 +91,10 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
     {
         return Err("Preview too large. Reduce --scale or --max-side".into());
     }
-    let map = Density::new(w, h, &photo.gray)?;
+    let mut map = Density::new(w, h, &photo.gray)?;
+    if let Some(mask) = &photo.mask {
+        map = map.with_mask(mask.clone(), opts.mask_inset.unwrap_or(0.))?;
+    }
     let fit_count = opts.tone == Tone::Match && opts.radius.is_some();
     let coverage = 1. - photo.mean / 255.;
     let area = (w * h) as f64;
@@ -167,6 +174,19 @@ fn process<T: Float>(photo: photo::Photo, opts: Sampling, out: Outputs, decode: 
     data["calibration_seconds"] = calibration.into();
     data["attempts"] = attempts.into();
     data["radius"] = radius.into();
+    if let Some(mask) = &photo.mask {
+        let outside = d
+            .points()
+            .iter()
+            .filter(|p| !mask.fits(p.x.to_f64().unwrap(), p.y.to_f64().unwrap(), radius))
+            .count();
+        data["outside_mask"] = outside.into();
+        if outside > 0 {
+            eprintln!(
+                "Warning: {outside} disks cross the mask. Increase --mask-inset or reduce radius."
+            );
+        }
+    }
     data["target_gray"] = photo.mean.into();
     data["tone"] = serde_json::to_value(opts.tone)?;
     data["original"] = photo.original.into();
